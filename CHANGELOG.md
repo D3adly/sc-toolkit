@@ -2,6 +2,11 @@
 
 What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The newest version is at the top.
 
+## Unreleased
+
+- **Org events are hidden for now.** The Events tool, its home tile and the overlay's next-op
+  reminder are gone from the launcher, and it no longer checks sc-toolbox.com for events.
+
 ## 0.8.0 (2026-11-25)
 
 The overlay, redesigned: a new horizontal layout along the top of the screen, and a new look made

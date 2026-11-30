@@ -449,8 +449,8 @@ class SettingsView(kit.ToolPage):
         self.sync_widgets = (self.sync_title, self.sync_switch, self.sync_note)
 
         note = QLabel(
-            "Optional. Signing in links the launcher to your SC-Toolbox account (orgs, events, and "
-            "Sync online). You sign in with Discord in your browser; the launcher never sees a "
+            "Optional. Signing in links the launcher to your SC-Toolbox account (Sync online: your "
+            "stats, ships and blueprints). You sign in with Discord in your browser; the launcher never sees a "
             "password, and keeps the sign-in in your system's password store. Everything else works "
             "without an account.",
             objectName="InspectorHint",

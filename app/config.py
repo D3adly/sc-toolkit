@@ -12,6 +12,8 @@ import platformdirs
 APP_NAME = "sc-toolkit"
 DISPLAY_NAME = "SC-Toolbox"
 USER_AGENT = "sc-toolkit"
+# Org events (agenda, sign-ups, the overlay reminder): hidden for now; the code stays.
+ORG_EVENTS = False
 _LEGACY_APP_NAME = "sc-launcher-app"  # folder name before the SC-Toolkit rename
 # Bundled assets live next to the package, or in PyInstaller's unpack dir
 # when running as a built executable.

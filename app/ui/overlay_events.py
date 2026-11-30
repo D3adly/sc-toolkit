@@ -66,9 +66,11 @@ class EventReminder(QFrame):
 
         self._reload = QTimer(self, interval=RELOAD_MS, timeout=self.reload)
         self._tick = QTimer(self, interval=1000, timeout=self._update_count)
+        self.hide()
+        if not config.ORG_EVENTS:       # org events are hidden: no reminder
+            return
         self._reload.start()
         self._tick.start()
-        self.hide()
         self.reload()
 
     def reload(self) -> None:

@@ -57,11 +57,12 @@ RAIL_ITEMS = [
     ("salvage", "salvage", "Salvage"),
     ("stats", "stats", "My Stats"),
     ("hangar", "hangar", "My Ships"),
-    ("events", "events", "Events"),
     ("maps", "scmaps", "Maps"),
     ("bindings", "joystick", "Bindings"),
 ]
 NEEDS_GAME = {"missions", "mining", "salvage", "bindings"}
+if config.ORG_EVENTS:
+    RAIL_ITEMS.insert(6, ("events", "events", "Events"))
 
 
 def _divider() -> QFrame:
@@ -355,7 +356,8 @@ class MainWindow(QMainWindow):
             self.sync = SyncController(self.gamelog, self)
             self.sync.status.connect(self._on_sync_status)
             # Org events: the agenda for Events, the home tile, and the overlay's reminder.
-            events_controller().listed.connect(self._on_events_listed)
+            if config.ORG_EVENTS:
+                events_controller().listed.connect(self._on_events_listed)
             account.restore()
 
     # -- game files and web data (app.datahub) -----------------------------------
@@ -576,7 +578,7 @@ class MainWindow(QMainWindow):
         elif command == "settings":            # the overlay's ⋯ → Overlay settings
             self.show_launcher()
             self._show_settings()
-        elif command.startswith("events:"):    # the overlay's reminder: open that op
+        elif command.startswith("events:") and config.ORG_EVENTS:    # the overlay's reminder: open that op
             self.show_launcher()
             self.open_tool("events", command.split(":", 1)[1] or None)
         elif command == "live-log-on":         # the overlay's "Turn on live log"
@@ -1026,11 +1028,12 @@ class MainWindow(QMainWindow):
             ("salvage", "salvage", "Salvage Claims", "Which claim ship pays the most"),
             ("stats", "stats", "My Stats", "Your play time, missions and earnings"),
             ("hangar", "hangar", "My Ships", "Your pledged and in-game ships"),
-            ("events", "events", "Events", "Your orgs' ops and your seat in them"),
             ("maps", "scmaps", "SC Maps", "One-page guides by Mr Kraken"),
             ("bindings", "joystick", "Joystick Bindings", "See and rebind every button"),
             ("web", "app", "sc-toolbox.com", "Blueprints and the Ship Database, online"),
         ]
+        if config.ORG_EVENTS:
+            tiles.insert(5, ("events", "events", "Events", "Your orgs' ops and your seat in them"))
         self.tiles: dict[str, _ToolTile] = {}
         for i, (key, icon_name, title, text) in enumerate(tiles):
             tile = _ToolTile(icon_name, title, text)

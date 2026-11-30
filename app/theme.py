@@ -1638,6 +1638,10 @@ QLabel#PickBox {{
     background: {info_soft};
     color: {text_primary};
 }}
+#MsTable QHeaderView {{
+    background: transparent;
+    border: none;
+}}
 #MsTable QHeaderView::section {{
     background: transparent;
     color: {text_muted};

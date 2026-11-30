@@ -92,11 +92,12 @@ SORTS = [
     ("Quickest", "time"),
     ("Easiest", "difficulty"),
     ("Contractor", "contractor"),
+    ("System", "system"),
 ]
 SORT_DESC = {"pay", "rep", "blueprints", "missing"}
 
 # The table's columns: (heading, sort key or None)
-COLUMNS = [("Mission", "title"), ("Contractor", "contractor"), ("Type", None), ("Rank", "rank"),
+COLUMNS = [("Mission", "title"), ("Contractor", "contractor"), ("System", "system"), ("Type", None), ("Rank", "rank"),
            ("aUEC", "pay"), ("Rep", "rep"), ("Blueprints", "blueprints")]
 NUMERIC = {"pay", "rep", "blueprints"}
 
@@ -1179,6 +1180,7 @@ class MissionsView(kit.ToolPage):
             "time": lambda m: m["minutes"] or 1e6,
             "difficulty": lambda m: m["difficulty"] if m["difficulty"] is not None else 8,
             "contractor": lambda m: m["contractor"].lower(),
+            "system": lambda m: ", ".join(m["systems"]) or "~",
         }
         out.sort(key=lambda m: m["title"].lower())
         out.sort(key=sorters.get(key, sorters["title"]), reverse=key in SORT_DESC)
@@ -1359,7 +1361,7 @@ class MissionsView(kit.ToolPage):
                 bps = f"{m['owned']} / {len(m['bp_items'])}" if known else str(len(m["bp_items"]))
             else:
                 bps = "—"
-            cells = [m["title"], m["contractor"] or "—", m["type"] or "—", m["rank"] or "Any",
+            cells = [m["title"], m["contractor"] or "—", " · ".join(m["systems"]) or "Anywhere", m["type"] or "—", m["rank"] or "Any",
                      signed_auec(pay) if pay is not None else "—", f"+{m['rep']:,}" if m["rep"] else "—", bps]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -1367,14 +1369,17 @@ class MissionsView(kit.ToolPage):
                     item.setForeground(QColor(PALETTE["text_primary"]))
                     item.setToolTip(m["title"])
                 if col == 2:
+                    item.setForeground(QColor(hue_colour(m["systems"][0]) if len(m["systems"]) == 1
+                                              else PALETTE["text_secondary"] if m["systems"] else PALETTE["text_muted"]))
+                if col == 3:
                     if m["kind"] not in icons:
                         icons[m["kind"]] = QIcon(kind_icon(m["kind"], size=16))
                     item.setIcon(icons[m["kind"]])
                 if COLUMNS[col][1] in NUMERIC:
                     item.setTextAlignment(right)
-                if col == 4 and (pay or 0) < 0:
+                if col == 5 and (pay or 0) < 0:
                     item.setForeground(QColor(PALETTE["warning"]))
-                elif text == "—":
+                elif text == "—" and col != 2:
                     item.setForeground(QColor(PALETTE["text_muted"]))
                 t.setItem(r, col, item)
         self._table_rows = visible

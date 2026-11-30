@@ -1578,36 +1578,7 @@ QInputDialog QLineEdit {{
     background: rgba(25, 34, 42, 0.88);
     border: 1px solid {info_dim};
 }}
-/* Mission Database (missions_view): kind tiles, dropdowns, table, a mission's page */
-#MsKind {{
-    background: {bg_panel};
-    border: 1px solid {border};
-    border-radius: 12px;
-    text-align: left;
-}}
-#MsKind:hover {{
-    border: 1px solid {border_hover};
-}}
-#MsKind:checked {{
-    background: rgba(255, 255, 255, 0.04);
-}}
-#MsKindTitle {{
-    color: {text_secondary};
-    font-size: 13px;
-    font-weight: 600;
-    background: transparent;
-}}
-#MsKindCount {{
-    color: {text_primary};
-    font-size: 16px;
-    font-weight: 800;
-    background: transparent;
-}}
-#MsKindMine {{
-    color: {success};
-    font-size: 11px;
-    background: transparent;
-}}
+/* Mission Database (missions_view): dropdowns, table, a mission's page */
 #MsMenuButton {{
     background: {bg_input};
     border: 1px solid {border};

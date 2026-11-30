@@ -1,7 +1,8 @@
 """Mission Database: every mission (contract) in the game files, the website's
-design (sc-toolbox.com/missions): kind tiles, a filter bar with dropdown menus
-(Contractor & rank, System, Rewards, More), cards or a table. A mission's details are a page of their own with a Back
-button, like the other tools' detail pages.
+design (sc-toolbox.com/missions): one filter bar (kind of mission, Contractor
+& rank, System, Rewards, More), cards or a table. A mission's details are a
+page of their own on a card, with "← All missions" at its top left like the
+other tools' detail pages.
 
 Launcher extra: "Blueprints you don't have" works without signing in: the
 blueprints you received come from your own Game.logs (LIVE), plus the online
@@ -18,7 +19,7 @@ import threading
 import traceback
 from math import ceil
 
-from PySide6.QtCore import QByteArray, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QIntValidator, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -64,7 +65,7 @@ EVENTS = {
     "handler:RoX": "Reign of Xenothreat",
 }
 
-# The tiles: kinds of mission (mission_hue), in this order; anything else is "Other".
+# Kinds of mission (mission_hue), in this order; anything else is "Other".
 KINDS = [("combat", "Combat"), ("hauling", "Hauling"), ("industry", "Mining & salvage"),
          ("search", "Investigation"), ("trade", "Collecting"), ("racing", "Racing"), ("other", "Other")]
 
@@ -426,44 +427,7 @@ def _pair(*widgets) -> QHBoxLayout:
     return row
 
 
-# -- tiles and cards ------------------------------------------------------------------------
-
-class _KindTile(QPushButton):
-    """A kind of mission: icon and name, then how many (and how many pay blueprints you don't have)."""
-
-    def __init__(self, key: str, title: str, count: int, missing: int | None, on: bool, parent=None):
-        super().__init__(parent, objectName="MsKind")
-        colour = kind_colour(key)
-        self.setCheckable(True)
-        self.setChecked(on)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(54)
-        self.setMinimumWidth(96)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet(f"#MsKind:checked {{ border: 1px solid {colour}; }}")
-        if missing:
-            self.setToolTip(f"{count:,} missions · {missing:,} pay blueprints you don't have")
-        v = QVBoxLayout(self)
-        v.setContentsMargins(10, 6, 10, 6)
-        v.setSpacing(1)
-        top = QHBoxLayout()
-        top.setSpacing(6)
-        ic = QLabel()
-        ic.setPixmap(kind_icon(key, colour, 16))
-        top.addWidget(ic)
-        top.addWidget(Elided(title, "MsKindTitle"), stretch=1)
-        v.addLayout(top)
-        bottom = QHBoxLayout()
-        bottom.setSpacing(6)
-        bottom.addWidget(label(f"{count:,}", "MsKindCount"))
-        if missing:
-            bottom.addWidget(Elided(f"{missing:,} new", "MsKindMine"), stretch=1)
-        else:
-            bottom.addStretch(1)
-        v.addLayout(bottom)
-        for w in self.findChildren(QWidget):
-            w.setAttribute(Qt.WA_TransparentForMouseEvents)
-
+# -- cards ------------------------------------------------------------------------
 
 class MissionCard(QFrame):
     clicked = Signal(object)
@@ -600,13 +564,19 @@ def _with_tokens(text: str) -> str:
 class _DetailPage(QWidget):
     """One mission in full: the website's slide-out (MissionDetailDialog)."""
 
-    def __init__(self, m: dict, view: "MissionsView", all_needs: bool = False, brief_open: bool = False):
+    def __init__(self, m: dict, view: "MissionsView", all_needs: bool = False, brief_open: bool = False,
+                 back_to: str = ""):
         super().__init__()
         self.m, self.view = m, view
         c = m["c"]
         v = QVBoxLayout(self)
-        v.setContentsMargins(22, 18, 22, 22)
+        v.setContentsMargins(22, 14, 22, 22)
         v.setSpacing(10)
+        back = QPushButton(f"←  Back to {back_to}" if back_to else "←  All missions", objectName="LoBack")
+        back.setCursor(Qt.PointingHandCursor)
+        back.setToolTip("Back (Esc)")
+        back.clicked.connect(view._go_back)
+        v.addWidget(back, alignment=Qt.AlignLeft)
 
         # head
         offered = (f"{m['contractor']} ({m['faction']})" if m["faction"] and m["faction"] != m["contractor"]
@@ -951,20 +921,13 @@ class MissionsView(kit.ToolPage):
 
     # -- layout ---------------------------------------------------------------------
     def _build_ui(self) -> None:
-        self.back_btn = kit.button("←  All missions", "ghost", self._go_back, tip="Back (Esc)")
-        self.back_btn.hide()
-        self.add_action(self.back_btn)
-        self.tiles = QWidget()
-        holder = QVBoxLayout(self.tiles)
-        holder.setContentsMargins(0, 0, 0, 0)
-        self._tile_host: QWidget | None = None
-        lay = self.layout()
-        lay.insertWidget(lay.indexOf(self.filters), self.tiles)
-        self.tiles.hide()
-
         f = self.filters
         self.search = f.add_search("Mission, contractor or blueprint", 300)
         self.search.textChanged.connect(lambda _t: self._debounce.start())
+        self.kind_combo = kit.Dropdown(min_width=175, tip="Kind of mission")
+        self.kind_combo.setIconSize(QSize(16, 16))
+        self.kind_combo.activated.connect(lambda _i: self._set("kind", self.kind_combo.currentData() or ""))
+        f.add(self.kind_combo)
         self.menus = {
             "contractor": _MenuButton("Contractor && rank", self._menu_contractor),
             "system": _MenuButton("System", self._menu_system),
@@ -1232,6 +1195,8 @@ class MissionsView(kit.ToolPage):
                     self.f[key].discard(value)
                 self._render()
             return go
+        if f["kind"]:
+            chips.append((dict(KINDS).get(f["kind"], f["kind"]), drop("kind")))
         if self.search.text().strip():
             chips.append((f"“{self.search.text().strip()}”", lambda _c=False: self.search.clear()))
         for key in ("contractors", "systems", "types", "events"):
@@ -1287,11 +1252,12 @@ class MissionsView(kit.ToolPage):
     def _relayout(self) -> None:
         if not self.missions:
             return
-        self._render_tiles(self._last_matches) if hasattr(self, "_last_matches") else None
         if self.view_mode.value() == "cards" and self._wanted_columns() != self._columns:
             self._render(keep_page=True)
 
-    def _render_tiles(self, matches: list[dict]) -> None:
+    def _render_kinds(self, matches: list[dict]) -> None:
+        """The kind dropdown: each kind with how many match the other filters (and how many pay
+        blueprints you don't have)."""
         counts: dict[str, int] = {}
         missing: dict[str, int] = {}
         for m in matches:
@@ -1299,32 +1265,21 @@ class MissionsView(kit.ToolPage):
             if m["missing"]:
                 missing[m["kind"]] = missing.get(m["kind"], 0) + 1
         known = self.owned is not None
-        tiles = [("all", "Everything", len(matches), sum(missing.values()) if known else None)]
-        tiles += [(k, t, counts.get(k, 0), missing.get(k) if known else None) for k, t in KINDS
-                  if counts.get(k) or self.f["kind"] == k]
-        # Always one row (at least six columns wide, so a few tiles stay tile-sized).
-        cols = max(6, len(tiles))
-        host = QWidget()
-        grid = QGridLayout(host)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(10)
-        for i, (key, title, n, miss) in enumerate(tiles):
-            on = self.f["kind"] == key or (key == "all" and not self.f["kind"])
-            tile = _KindTile(key, title, n, miss, on)
-            tile.clicked.connect(lambda _c=False, k=key: self._pick_kind(k))
-            grid.addWidget(tile, i // cols, i % cols)
-        for c in range(cols):
-            grid.setColumnStretch(c, 1)
-        if self._tile_host is not None:
-            self.tiles.layout().removeWidget(self._tile_host)
-            kit.drop(self._tile_host)
-        self.tiles.layout().addWidget(host)
-        self._tile_host = host
-        self.tiles.show()
 
-    def _pick_kind(self, key: str) -> None:
-        self.f["kind"] = "" if key == "all" or self.f["kind"] == key else key
-        self._render()
+        combo = self.kind_combo
+        combo.blockSignals(True)
+        combo.clear()
+
+        def add(key, title, n, miss):
+            combo.addItem(QIcon(kind_icon(key or "all", size=16)), f"{title} · {n:,}", key)
+            if known and miss:
+                combo.setItemData(combo.count() - 1, f"{miss:,} pay blueprints you don't have", Qt.ToolTipRole)
+        add("", "All kinds", len(matches), sum(missing.values()))
+        for key, title in KINDS:
+            if counts.get(key) or self.f["kind"] == key:
+                add(key, title, counts.get(key, 0), missing.get(key))
+        combo.setCurrentIndex(max(0, combo.findData(self.f["kind"])))
+        combo.blockSignals(False)
 
     def _sort_by_column(self, col: int) -> None:
         key = COLUMNS[col][1]
@@ -1338,8 +1293,7 @@ class MissionsView(kit.ToolPage):
         if not keep_page:
             self.shown = PAGE
         visible, hidden, matches = self._visible()
-        self._last_matches = matches
-        self._render_tiles(matches)
+        self._render_kinds(matches)
         self._menu_counts()
         total = len(self.missions)
         n = len(visible)
@@ -1347,7 +1301,7 @@ class MissionsView(kit.ToolPage):
         if hidden:
             text += f" · {hidden} event missions hidden (pick events under More)"
         self.result.set_count(text)
-        self.result.set_chips(self._chips(), clearable=bool(self._chips()) or bool(self.f["kind"]))
+        self.result.set_chips(self._chips(), clearable=None)
         self.show_content()
         table = self.view_mode.value() == "table"
         self.stack.setCurrentWidget(self.table if table else self.grid_scroll)
@@ -1458,15 +1412,14 @@ class MissionsView(kit.ToolPage):
         card = kit.panel()
         inner = QVBoxLayout(card)
         inner.setContentsMargins(0, 0, 0, 0)
-        inner.addWidget(_DetailPage(m, self, **opts))
+        back_to = self._history[-2][0]["title"] if len(self._history) > 1 else ""
+        inner.addWidget(_DetailPage(m, self, back_to=back_to, **opts))
         outer.addWidget(card)
         outer.addStretch(1)
         self.detail_scroll.setWidget(host)
         self.detail_scroll.verticalScrollBar().setValue(at)
-        for w in (self.tiles, self.filters, self.result):
+        for w in (self.filters, self.result):
             w.hide()
-        self.back_btn.setText("←  Back" if len(self._history) > 1 else "←  All missions")
-        self.back_btn.show()
         self.show_content()
         self.stack.setCurrentWidget(self.detail_scroll)
 
@@ -1481,8 +1434,7 @@ class MissionsView(kit.ToolPage):
         if not self._history:
             return
         self._history = []
-        self.back_btn.hide()
-        for w in (self.tiles, self.filters, self.result):
+        for w in (self.filters, self.result):
             w.show()
         self._render(keep_page=True)
         QTimer.singleShot(0, lambda: self.grid_scroll.verticalScrollBar().setValue(getattr(self, "_list_scroll", 0)))

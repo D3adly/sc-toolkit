@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import channel as channel_mod, datahub, mining, settings
+from app import channel as channel_mod, datahub, mining, osutil, outlinks, settings
 from app.theme import PALETTE, RARITY
 from app.ui import kit
 from app.ui.kit import Badge, label
@@ -368,6 +368,11 @@ class MiningView(kit.ToolPage):
             lambda: self.open_tool.emit("missions", self.data["resources"][self.picked[0]]["name"]))
         self.missions_link.hide()
         self.result.extra.addWidget(self.missions_link)
+        self.uex_link = kit.button("", "ghost", tip="Opens UEX, the community price database")
+        self.uex_link.clicked.connect(
+            lambda: osutil.open_url(outlinks.uex_commodity(self.data["resources"][self.picked[0]]["name"])))
+        self.uex_link.hide()
+        self.result.extra.addWidget(self.uex_link)
 
         body = QWidget()
         row = QHBoxLayout(body)
@@ -517,6 +522,9 @@ class MiningView(kit.ToolPage):
         if len(self.picked) == 1:
             self.missions_link.setText(f"Missions with {names[self.picked[0]]} →")
         self.missions_link.setVisible(len(self.picked) == 1)
+        if len(self.picked) == 1:
+            self.uex_link.setText(f"{names[self.picked[0]]} prices on UEX ↗")
+        self.uex_link.setVisible(len(self.picked) == 1)
 
         self.show_content()
         if not locs:

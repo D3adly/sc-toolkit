@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from app import channel as channel_mod, config, datahub, hangar, loadoutmodel, loadouts, osutil, settings, \
+from app import channel as channel_mod, config, datahub, hangar, loadoutmodel, loadouts, osutil, outlinks, settings, \
     shipdata, ships, uexparts
 from app.contracts import game_version
 from app.hangar import INGAME, PLEDGE, Entry
@@ -144,6 +144,9 @@ class _ShipCard(QFrame):
             erkul.setToolTip("Open this ship on erkul.games")
             erkul.clicked.connect(lambda: osutil.open_url(ship.erkul_url))
             actions.addWidget(erkul)
+            perf = kit.button("SPViewer ↗", tip="Flight performance on spviewer.eu: speeds, acceleration, turn rates")
+            perf.clicked.connect(lambda: osutil.open_url(outlinks.spviewer_ship(ship.class_id)))
+            actions.addWidget(perf)
         actions.addStretch(1)
         edit = kit.button("Edit")
         edit.setToolTip("Change how you got it, its name, insurance or notes, or remove it")
@@ -297,6 +300,10 @@ class _DetailsPage(QScrollArea):
             erkul.setIcon(QIcon(str(config.ICONS_DIR / "erkul.png")))
             erkul.clicked.connect(lambda: osutil.open_url(ship.erkul_url))
             buttons.addWidget(erkul)
+            perf = _mini("SPViewer ↗")
+            perf.setToolTip("Flight performance on spviewer.eu: speeds, acceleration, turn rates")
+            perf.clicked.connect(lambda: osutil.open_url(outlinks.spviewer_ship(ship.class_id)))
+            buttons.addWidget(perf)
         edit = kit.button("Edit")
         edit.clicked.connect(lambda: self.edit_requested.emit(entry.id))
         buttons.addWidget(edit)

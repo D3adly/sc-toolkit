@@ -6,6 +6,9 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 - **Org events are hidden for now.** The Events tool, its home tile and the overlay's next-op
   reminder are gone from the launcher, and it no longer checks sc-toolbox.com for events.
+- **Links to the specialist sites.** A mission's details open it on SCMDB (payouts and community
+  ratings), a resource picked in the Mining Finder has its prices on UEX, and a ship in My Ships
+  opens on SPViewer (flight performance) next to Erkul.
 
 ## 0.8.0 (2026-11-25)
 

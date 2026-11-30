@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.channel import PERSISTENT_CHANNELS
-from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, settings
+from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, osutil, outlinks, settings
 from app.ui import kit
 from app.ui.kit import Badge, label
 from app.ui.widgets import Elided
@@ -359,6 +359,11 @@ class _DetailPane(QFrame):
                 v.addWidget(kit.button(f"Find {res} in the Mining Finder →", "ghost",
                                        lambda _c=False, r=res: self.open_mining.emit(r)), alignment=Qt.AlignLeft)
                 break
+        if c.get("id"):
+            v.addSpacing(4)
+            v.addWidget(kit.button("Payouts and ratings on SCMDB ↗", "ghost",
+                                   lambda _c=False, cid=c["id"]: osutil.open_url(outlinks.scmdb_mission(cid)),
+                                   tip="Opens this mission on scmdb.net"), alignment=Qt.AlignLeft)
         v.addStretch(1)
         self.scroll.setWidget(page)
         self.scroll.verticalScrollBar().setValue(0)

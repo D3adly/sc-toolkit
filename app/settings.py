@@ -10,6 +10,7 @@ EPTU, TECH-PREVIEW) are its sibling folders, so `game_root` is its parent.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -113,6 +114,54 @@ def apply(settings: Settings) -> None:
     _current = settings
 
 
+def game_window_mode(live_dir: str) -> str | None:
+    """The game's window mode from its settings (attributes.xml WindowMode: 0 windowed, 1 fullscreen,
+    2 borderless): "windowed", "fullscreen", "borderless", or None if unknown."""
+    if not live_dir:
+        return None
+    path = Path(live_dir) / "user" / "client" / "0" / "Profiles" / "default" / "attributes.xml"
+    try:
+        match = re.search(r'<Attr name="WindowMode" value="(\d+)"', path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    return {"0": "windowed", "1": "fullscreen", "2": "borderless"}.get(match.group(1)) if match else None
+
+
+def _live_dir_of_running_game() -> Path | None:
+    """The LIVE folder of a running StarCitizen.exe (its working folder or exe, walked up), if any."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if (proc.info["name"] or "").lower() != "starcitizen.exe":
+                continue
+            paths = [proc.cwd(), proc.exe()]
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            continue
+        for path in paths:
+            for folder in (Path(path), *Path(path).parents):
+                if validate_live_dir(str(folder)) is None:
+                    return folder
+    return None
+
+
+_LOGGED_LIVE = re.compile(r"([A-Za-z]:(?:\\\\|\\)[^\"\r\n()]*?StarCitizen(?:\\\\|\\)LIVE)")
+
+
+def live_dir_from_rsi_log(log: str) -> Path | None:
+    """The newest LIVE folder the RSI Launcher's log names ("C:\\…\\StarCitizen\\LIVE"), Windows only."""
+    if not log:
+        return None
+    try:
+        text = Path(log).read_text(encoding="utf-8", errors="replace")[-2_000_000:]
+    except OSError:
+        return None
+    found = _LOGGED_LIVE.findall(text)
+    return Path(found[-1].replace("\\\\", "\\")) if found else None
+
+
 def find_rsi_log(live_dir: str = "", launch_path: str = "") -> str:
     """The RSI Launcher's log (…/AppData/Roaming/rsilauncher/logs/log.log).
     It lives in the Windows user profile, not next to the launcher: %APPDATA%
@@ -162,6 +211,24 @@ def autodetect() -> Settings:
         for prefix in prefixes:
             rsi = prefix / "drive_c" / "Program Files" / "Roberts Space Industries"
             candidates.append((rsi / "StarCitizen" / "LIVE", prefix / "sc-launch.sh"))
+    running = _live_dir_of_running_game()
+    if running:
+        candidates.insert(0, (running, None))
+    if sys.platform.startswith("win"):
+        # Any drive, the usual folder names; then the RSI Launcher's own log, which names the
+        # install folder (a custom library folder too).
+        import string
+
+        for letter in string.ascii_uppercase:
+            drive = Path(f"{letter}:/")
+            if letter in "AB" or not drive.exists():
+                continue
+            for sub in ("Program Files/Roberts Space Industries", "Roberts Space Industries",
+                        "Games/Roberts Space Industries", "Games", ""):
+                candidates.append((drive / sub / "StarCitizen" / "LIVE", None))
+        logged = live_dir_from_rsi_log(find_rsi_log())
+        if logged:
+            candidates.append((logged, None))
     for live, launch in candidates:
         if validate_live_dir(str(live)) is None:
             found.live_dir = str(live)

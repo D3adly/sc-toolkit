@@ -313,6 +313,15 @@ class MainWindow(QMainWindow):
         body_layout.setSpacing(16)
         self.stack.addWidget(body)
 
+        # First run on this machine: look for the game before anything else, and keep what's found
+        # (Settings opens only if nothing was).
+        if settings.validate_live_dir(settings.current().live_dir) is not None:
+            found, cur = settings.autodetect(), settings.current()
+            if found.live_dir:
+                settings.apply(replace(cur, live_dir=found.live_dir, launch_path=cur.launch_path or found.launch_path,
+                                       rsi_log_path=cur.rsi_log_path or found.rsi_log_path,
+                                       gameglass_path=cur.gameglass_path or found.gameglass_path))
+
         body_layout.addWidget(self._build_launch_panel(), stretch=0)
         body_layout.addWidget(self._build_tools_panel(), stretch=1)
         body_layout.addWidget(self._build_link_panel(), stretch=0)
@@ -589,6 +598,8 @@ class MainWindow(QMainWindow):
             self.gamelog_switch.setChecked(True)
 
     def _set_overlay_enabled(self, on: bool) -> None:
+        if on and not self.gamelog_switch.isChecked():
+            self.gamelog_switch.setChecked(True)     # the overlay's Missions and Session follow the live log
         if on != settings.current().overlay_enabled:
             settings.apply(replace(settings.current(), overlay_enabled=on))
         self._update_overlay_hint()
@@ -602,7 +613,11 @@ class MainWindow(QMainWindow):
     def _update_overlay_hint(self) -> None:
         on = settings.current().overlay_enabled
         show, click = hotkeys.label("toggle-overlay"), hotkeys.label("toggle-clickthrough")
-        self.overlay_hint.setText(f"{show} show · {click} click-through" if on else "Off")
+        text = f"{show} show · {click} click-through" if on else "Off"
+        if on and settings.game_window_mode(settings.current().live_dir) == "fullscreen":
+            # The overlay can't draw over exclusive fullscreen (/safety explains why).
+            text = "⚠ The game is in Fullscreen: set Graphics → Window mode → Borderless"
+        self.overlay_hint.setText(text)
 
     def _set_gamelog_enabled(self, on: bool) -> None:
         if on != settings.current().gamelog_live_enabled:
@@ -840,6 +855,8 @@ class MainWindow(QMainWindow):
         (app.process.GameWatcher): Ready, Launcher (the RSI Launcher runs) or
         Game (Star Citizen runs), whoever started them."""
         state = getattr(self, "game_watcher", None) and self.game_watcher.state
+        if hasattr(self, "overlay_hint"):
+            self._update_overlay_hint()      # the window mode may have changed in game
         if self.channel is None:
             self.rail.set_game_state("SET UP", "warning")
         elif state == process.GAME:
@@ -1006,6 +1023,12 @@ class MainWindow(QMainWindow):
 
     def _on_account_for_sync(self, state) -> None:
         self.sync_box.setVisible(state.status == "signed_in")
+        # A fresh sign-in (not one restored at startup) means "keep my things online": Sync turns on
+        # with it. The switch stays to turn it off.
+        fresh = getattr(self, "_account_status", None) == "signing_in" and state.status == "signed_in"
+        self._account_status = state.status
+        if fresh and not settings.current().sync_enabled:
+            self.sync_switch.setChecked(True)
 
     def _build_gamelog_switch(self) -> QWidget:
         box, self.gamelog_hint, self.gamelog_switch = self._switch_box(

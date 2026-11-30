@@ -4,6 +4,11 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
+- Easier first start: the launcher finds your game by itself on first run (any drive, the running game, or the RSI Launcher's own log) and opens Settings only if it can't.
+- Signing in now turns Sync online on (you can still turn it off).
+- Turning the overlay on also turns the live log on, which the overlay's Missions and Session tabs need.
+- The overlay switch warns when the game is in Fullscreen instead of Borderless.
+
 - Craft Plans, a new tool: make build plans from blueprints, see the raw ore to mine at your refinery yield and what each item needs, and tick it all off. Plans sync with sc-toolbox.com.
 - Build plans (Craft Plans): the overlay has a new Craft tab showing your tracked plans from sc-toolbox.com, with the ore to mine, materials to tick off and crafted pips. Ticks sync back to your account.
 

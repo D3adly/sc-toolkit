@@ -334,6 +334,8 @@ def _rewards(m: Mission, info: dict | None) -> list[QLabel]:
     fixed = (info or {}).get("payout") or {}
     if fixed.get("currency") == "merits":
         chips.append(_label(f"+{fixed['amount']:,} merits", "LiveReward"))
+    elif fixed.get("currency") == "aUEC" or (info or {}).get("payout_estimate"):
+        chips.append(_label(f"+{fixed.get('amount') or info['payout_estimate']:,} aUEC", "LiveReward"))
     for item in (info or {}).get("items") or []:
         chips.append(_label(f"+{item['amount']} {item['name']}", "LiveReward", "Item reward"))
     return chips

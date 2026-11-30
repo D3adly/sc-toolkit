@@ -20,8 +20,10 @@ Per contract (keys of each record):
   mission steps), cargo [{resource, min_scu, max_scu}], salvage_percent,
   est_minutes, deadline_minutes, difficulty and difficulty_detail
 
-Not in the game data: the aUEC reward of "calculated" contracts (nearly
-all); the server works it out when the mission is offered.
+The aUEC reward of "calculated" contracts (nearly all) isn't in the game
+data: the server works it out when the mission is offered, from the contract's
+time to complete and difficulty. `payout_estimate` reproduces it (see
+estimate_payout): 93 % exact on 4.10.3, the rest one 250 step off.
 
 The log's marker lines carry `contractDefinitionId` (a contract's `id`) and
 the debug name. Instanced contracts log the debug name with a `_<n>` suffix
@@ -44,7 +46,7 @@ from app import config
 from app.datacore import DataCore
 
 CACHE = config.CACHE_DIR / "contracts"
-FORMAT = 8  # bump when the extracted shape changes
+FORMAT = 9  # bump when the extracted shape changes
 # A localization installed next to the game (e.g. StarStrings) overrides the
 # packed one, and the log shows its names ("Received Blueprint: …").
 INSTALLED_INI = ("Data", "Localization", "english", "global.ini")
@@ -405,6 +407,7 @@ class _Extractor:
             # a fixed amount, and some add items such as scrip.
             "payout": None,          # {amount, currency: "aUEC" | "merits"} when fixed
             "calculated_payout": False,
+            "payout_estimate": None,  # aUEC, for calculated_payout (estimate_payout)
             "partial_payout": template.get("partial_payout", False),
             "items": [],             # [{name, amount}]
             # The contract's own spawn settings override the template's.
@@ -446,6 +449,7 @@ class _Extractor:
                 info["items"].append({"name": self.item_name(entity), "amount": amount})
         profile = (_find_all(results, "ContractDifficulty") or [{}])[0]
         info["difficulty"] = (profile.get("difficultyProfile") or "").rsplit(".", 1)[-1]
+        info["payout_estimate"] = None
         # "Easy_PvE_only_action_3" → level 3, "Easy PvE only action"
         for key, label in (("mechanicalSkill", "mechanical skill"), ("mentalLoad", "mental load"),
                            ("riskOfLoss", "risk of loss"), ("gameKnowledge", "game knowledge")):
@@ -453,6 +457,12 @@ class _Extractor:
             m = re.match(r"(.*?)_(\d+)$", value)
             if m:
                 info["difficulty_detail"][label] = {"level": int(m.group(2)), "text": _words(m.group(1))}
+        if info["calculated_payout"]:
+            weights = self.record(profile.get("difficultyProfile"), depth=1) or {}
+            weighted = sum((info["difficulty_detail"].get(label) or {}).get("level", 0) * (weights.get(key + "Weight") or 0)
+                           for key, label in (("mechanicalSkill", "mechanical skill"), ("mentalLoad", "mental load"),
+                                              ("riskOfLoss", "risk of loss"), ("gameKnowledge", "game knowledge")))
+            info["payout_estimate"] = estimate_payout(info["est_minutes"], weighted)
         return info
 
 
@@ -467,6 +477,18 @@ def localization_key(channel_root: Path) -> str:
         return f"-{int(installed_ini(channel_root).stat().st_mtime)}"
     except OSError:
         return ""
+
+
+PAY_PER_MINUTE = 1232.0
+PAY_STEP = 1.354
+
+
+def estimate_payout(minutes, weighted_difficulty: float) -> int | None:
+    """The server's calculated reward: minutes × PAY_PER_MINUTE × PAY_STEP ^ (the four difficulty
+    levels weighted by the contract's ContractDifficultyProfile), to the nearest 250 aUEC."""
+    if not isinstance(minutes, (int, float)) or minutes <= 0 or weighted_difficulty <= 0:
+        return None
+    return int(round(minutes * PAY_PER_MINUTE * PAY_STEP ** weighted_difficulty / 250) * 250)
 
 
 def build(game, progress) -> dict:

@@ -52,6 +52,7 @@ EVENTS = {
 
 SORTS = [
     ("Name", "title"),
+    ("Most aUEC", "pay"),
     ("Most rep", "rep"),
     ("Most blueprints", "blueprints"),
     ("Blueprints you don't have", "missing"),
@@ -117,6 +118,7 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "rank": c.get("rank") or "",
         "minutes": c.get("est_minutes"),
         "payout": c.get("payout"),
+        "pay": (c["payout"]["amount"] if (c.get("payout") or {}).get("currency") == "aUEC" else c.get("payout_estimate")),
         "items": c.get("items") or [],
         "combat": c.get("combat") or [],
         "scu": sum(max(x.get("min_scu") or 0, x.get("max_scu") or 0) for x in cargo),
@@ -227,7 +229,9 @@ class MissionCard(QFrame):
         out = [("Rep", f"+{m['rep']:,}" if m["rep"] else "—"),
                ("Rank", m["rank"] or "Any"),
                ("Time", _minutes(m["minutes"]))]
-        if m["payout"]:
+        if m["pay"]:
+            out.append(("aUEC", f"{m['pay']:,}"))
+        elif m["payout"]:
             out.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')}"))
         elif m["scu"]:
             out.append(("Cargo", f"{m['scu']:g} SCU"))
@@ -293,6 +297,8 @@ class _DetailPane(QFrame):
             facts.append(("Reputation", f"+{m['rep']:,}"))
         if m["payout"]:
             facts.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')} (fixed)"))
+        elif c.get("payout_estimate"):
+            facts.append(("Pay", f"{c['payout_estimate']:,} aUEC (the game's calculation from time and difficulty)"))
         elif c.get("calculated_payout"):
             facts.append(("Pay", "Worked out by the server when offered"))
         for item in m["items"]:
@@ -633,6 +639,7 @@ class MissionsView(kit.ToolPage):
         key = self.sort.currentData()
         sorters = {
             "title": (lambda m: m["title"].lower(), False),
+            "pay": (lambda m: m["pay"] or -1, True),
             "rep": (lambda m: m["rep"] or -1, True),
             "blueprints": (lambda m: len(m["bp_items"]), True),
             "missing": (lambda m: m["missing"], True),

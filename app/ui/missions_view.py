@@ -53,6 +53,7 @@ EVENTS = {
 SORTS = [
     ("Name", "title"),
     ("Most rep", "rep"),
+    ("Most guild rep", "guild_rep"),
     ("Most blueprints", "blueprints"),
     ("Blueprints you don't have", "missing"),
     ("Quickest", "time"),
@@ -115,6 +116,10 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "illegal": bool(c.get("illegal")),
         "rep": c.get("rep"),
         "rank": c.get("rank") or "",
+        # 5.0 guilds: the rank in the contract's guild, needed on top of the contractor's rank
+        "guild": c.get("guild") or "",
+        "guild_rank": next((r["rank"] for r in c.get("requirements") or [] if r.get("guild")), ""),
+        "guild_rep": c.get("guild_rep"),
         "minutes": c.get("est_minutes"),
         "payout": c.get("payout"),
         "items": c.get("items") or [],
@@ -128,7 +133,8 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "missing": sum(1 for n in items if contracts_mod.blueprint_key(n) not in owned),
     }
     resources = [(x.get("resource") or "").replace("[!]", "").strip() for x in cargo]
-    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["type"], *items, *resources]).lower()
+    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["guild"], m["type"], *items,
+                          *resources]).lower()
     return m
 
 
@@ -225,8 +231,12 @@ class MissionCard(QFrame):
     @staticmethod
     def _stats(m: dict) -> list[tuple[str, str]]:
         out = [("Rep", f"+{m['rep']:,}" if m["rep"] else "—"),
-               ("Rank", m["rank"] or "Any"),
-               ("Time", _minutes(m["minutes"]))]
+               ("Rank", m["rank"] or "Any")]
+        if m["guild_rank"]:
+            out.append(("Guild", m["guild_rank"]))
+        elif m["guild_rep"]:
+            out.append(("Guild rep", f"+{m['guild_rep']:,}"))
+        out.append(("Time", _minutes(m["minutes"])))
         if m["payout"]:
             out.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')}"))
         elif m["scu"]:
@@ -289,7 +299,16 @@ class _DetailPane(QFrame):
         if c.get("rank") or c.get("max_rank"):
             step = f" (step {m['rank_index']} of {c.get('rank_ladder') or 'the ladder'})" if m["rank_index"] else ""
             facts.append(("Rank", (c.get("rank") or "Any") + (f" – {c['max_rank']}" if c.get("max_rank") else "") + step))
-        if m["rep"]:
+        for req in c.get("requirements") or []:
+            if req.get("guild"):
+                top = f" – {req['max_rank']}" if req.get("max_rank") else ""
+                step = f" (step {req['index']})" if req.get("index") else ""
+                facts.append(("Guild rank", f"{req['rank']}{top} in {req['who']}{step}"))
+        rewards = c.get("rep_rewards") or []
+        if rewards:
+            facts.append(("Reputation", ", ".join(
+                f"+{r['amount']:,} {r['who']}" if r.get("who") else f"+{r['amount']:,}" for r in rewards)))
+        elif m["rep"]:
             facts.append(("Reputation", f"+{m['rep']:,}"))
         if m["payout"]:
             facts.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')} (fixed)"))
@@ -434,9 +453,11 @@ class MissionsView(kit.ToolPage):
         second.setSpacing(8)
         self.faction_combo = kit.Dropdown(min_width=150, tip="The faction whose reputation it builds")
         self.faction_combo.setMaxVisibleItems(24)
+        self.guild_combo = kit.Dropdown(min_width=150, tip="The guild (5.0+) whose rank it needs or whose rep it pays")
+        self.guild_combo.setMaxVisibleItems(24)
         self.place_combo = kit.Dropdown(min_width=150, tip="Planets or places it's limited to")
         self.place_combo.setMaxVisibleItems(24)
-        for combo in (self.faction_combo, self.place_combo):
+        for combo in (self.faction_combo, self.guild_combo, self.place_combo):
             combo.activated.connect(lambda _i: self._render())
             second.addWidget(combo)
         second.addSpacing(6)
@@ -521,6 +542,8 @@ class MissionsView(kit.ToolPage):
         self._fill_combo(self.type_combo, "All types", [m["type"] for m in self.missions])
         self._fill_combo(self.contractor_combo, "All contractors", [m["contractor"] for m in self.missions])
         self._fill_combo(self.faction_combo, "Any faction", [m["faction"] for m in self.missions])
+        self._fill_combo(self.guild_combo, "Any guild", [m["guild"] for m in self.missions if m["guild"]])
+        self.guild_combo.setVisible(self.guild_combo.count() > 1)      # guilds came with 5.0
         self._fill_combo(self.place_combo, "Any place", [p for m in self.missions for p in m["places"]])
         top = max([m["rank_index"] for m in self.missions if m["rank_index"] is not None] or [0])
         self._rank_top = top
@@ -575,7 +598,7 @@ class MissionsView(kit.ToolPage):
         self.search.clear()
         self.systems.set_value(None)
         for combo in (self.type_combo, self.contractor_combo, self.event_combo, self.faction_combo,
-                      self.place_combo, self.added_combo, self.rank_min):
+                      self.guild_combo, self.place_combo, self.added_combo, self.rank_min):
             combo.setCurrentIndex(0)
         self.rank_max.setCurrentIndex(self.rank_max.count() - 1)
         self.legal.set_value("")
@@ -593,6 +616,7 @@ class MissionsView(kit.ToolPage):
         legal = self.legal.value()
         event = self.event_combo.currentData()
         faction = self.faction_combo.currentData()
+        guild = self.guild_combo.currentData()
         place = self.place_combo.currentData()
         added = self.added_combo.currentData()
         low, high = self.rank_min.currentData() or 0, self.rank_max.currentData()
@@ -612,6 +636,8 @@ class MissionsView(kit.ToolPage):
                 continue
             if faction and m["faction"] != faction:
                 continue
+            if guild and m["guild"] != guild:
+                continue
             if place and place not in m["places"]:
                 continue
             if not low <= (m["rank_index"] or 0) <= high:
@@ -629,6 +655,7 @@ class MissionsView(kit.ToolPage):
         sorters = {
             "title": (lambda m: m["title"].lower(), False),
             "rep": (lambda m: m["rep"] or -1, True),
+            "guild_rep": (lambda m: m["guild_rep"] or -1, True),
             "blueprints": (lambda m: len(m["bp_items"]), True),
             "missing": (lambda m: m["missing"], True),
             "time": (lambda m: m["minutes"] or 1e6, False),
@@ -647,7 +674,7 @@ class MissionsView(kit.ToolPage):
         if self.systems.value():
             chips.append((self.systems.value(), lambda _c=False: (self.systems.set_value(None), self._render())))
         for combo in (self.type_combo, self.contractor_combo, self.event_combo, self.faction_combo,
-                      self.place_combo):
+                      self.guild_combo, self.place_combo):
             if combo.currentIndex() > 0:
                 chips.append((combo.currentText().rsplit(" (", 1)[0],
                               lambda _c=False, c=combo: (c.setCurrentIndex(0), self._render())))

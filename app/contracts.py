@@ -12,8 +12,15 @@ Per contract (keys of each record):
   localized), rank_index (its step on the contractor's ladder, 0 = the
   first) and rank_ladder, max_rank, crimestat range, needs_completed
   (earlier contracts required), max_players, can_share, once_only
-- rewards: rep, blueprints [{chance, items}], items [{name, amount}] (e.g.
-  scrip), payout (fixed amounts only), calculated_payout, partial_payout
+- reputation (5.0 guilds): requirements [{who, guild, rank, max_rank, index,
+  ladder}] lists every standing the contract asks for: the contractor's own
+  rank (the same as rank above) and, for the 5.0 career boards, the rank in
+  its guild (Industrial, Mercenary, Transport…), both needed. guild names the
+  contract's guild ("" for none).
+- rewards: rep (the contractor's own rep), guild_rep (rep with its guild),
+  rep_rewards [{who, guild, amount}], blueprints [{chance, items}], items
+  [{name, amount}] (e.g. scrip), payout (fixed amounts only),
+  calculated_payout, partial_payout
 - combat: "ship" and/or "fps" when the mission spawns hostile ships /
   hostile people on foot (see `_Extractor.combat`)
 - work: stages [{name, kind, starts_active}] and flow (the template's
@@ -28,7 +35,8 @@ the debug name. Instanced contracts log the debug name with a `_<n>` suffix
 and an id that isn't in the data; they're matched by name instead.
 
 Also the category of every crafting blueprint (`blueprint_category`), keyed
-by the item name the log shows.
+by the item name the log shows, and `guilds`: {guild: [factions whose
+contracts need or pay its rep]} (5.0+).
 
 Built once per game build (Game2.dcb, plus the installed localization) by
 app.datahub, which caches it; read it with datahub.read_game("contracts", …).
@@ -44,7 +52,7 @@ from app import config
 from app.datacore import DataCore
 
 CACHE = config.CACHE_DIR / "contracts"
-FORMAT = 8  # bump when the extracted shape changes
+FORMAT = 9  # bump when the extracted shape changes
 # A localization installed next to the game (e.g. StarStrings) overrides the
 # packed one, and the log shows its names ("Received Blueprint: …").
 INSTALLED_INI = ("Data", "Localization", "english", "global.ini")
@@ -270,6 +278,29 @@ class _Extractor:
         rec = self.record(ref, depth=0) or {}
         return self.text(rec.get("displayName"), (ref or "").rsplit("_", 1)[-1] if isinstance(ref, str) else "")
 
+    def faction_name(self, ref) -> str:
+        return self.text((self.record(ref, depth=1) or {}).get("displayName"))
+
+    @staticmethod
+    def is_guild(faction_ref, scope_ref=None) -> bool:
+        """5.0's guilds are FactionReputation_Guild_* with their own ladder (ReputationScope_Guild)."""
+        return any(isinstance(r, str) and ("_Guild_" in r or r.endswith(".ReputationScope_Guild"))
+                   for r in (faction_ref, scope_ref))
+
+    def requirement(self, faction_ref, scope_ref, min_ref, max_ref) -> dict | None:
+        """One standing a contract asks for → {who, guild, rank, max_rank, index, ladder}.
+        max_rank is left out when it is a placeholder (the guild ladder's unnamed top steps)."""
+        rank = self.standing(min_ref) if min_ref else ""
+        if not rank:
+            return None
+        top = self.standing(max_ref) if max_ref else ""
+        guild = self.is_guild(faction_ref, scope_ref)
+        who = self.faction_name(faction_ref)
+        index, ladder = self.rank_index(min_ref)
+        return {"who": who, "guild": guild, "rank": rank,
+                "max_rank": "" if "PLACEHOLDER" in top.upper() else top,
+                "index": index, "ladder": who if guild and who else ladder}
+
     def _star_object(self, ref: str) -> tuple[str, str, str]:
         """A StarMapObject → (its star system, the planet/body it is on or is, its own name)."""
         chain = []
@@ -330,7 +361,7 @@ class _Extractor:
 
     def availability(self, prerequisites: list) -> dict:
         out: dict = {"systems": [], "locations": [], "rank": "", "rank_ref": None, "crimestat": None,
-                     "needs_completed": 0, "star_systems": set(), "places": []}
+                     "needs_completed": 0, "star_systems": set(), "places": [], "requirements": []}
         for p in prerequisites:
             if not isinstance(p, dict):
                 continue
@@ -348,8 +379,14 @@ class _Extractor:
                 if place:
                     out["places"].append(place)
             elif t == "ContractPrerequisite_Reputation" and not p.get("exclude"):
-                out["rank"] = out["rank"] or self.standing(p.get("minStanding"))
-                out["rank_ref"] = out["rank_ref"] or p.get("minStanding")
+                req = self.requirement(p.get("factionReputation"), p.get("scope"),
+                                       p.get("minStanding"), p.get("maxStanding"))
+                if req:
+                    out["requirements"].append(req)
+                # rank stays the contractor's own: a guild rank is only in requirements
+                if not self.is_guild(p.get("factionReputation"), p.get("scope")):
+                    out["rank"] = out["rank"] or self.standing(p.get("minStanding"))
+                    out["rank_ref"] = out["rank_ref"] or p.get("minStanding")
             elif t == "ContractPrerequisite_CrimeStat":
                 out["crimestat"] = [p.get("minCrimeStat"), p.get("maxCrimeStat")]
             elif t == "ContractPrerequisite_CompletedContractTags":
@@ -397,6 +434,10 @@ class _Extractor:
             "cargo": self.cargo(c.get("paramOverrides") or {}) or template.get("cargo", []),
             "salvage_percent": None,
             "rep": None,
+            "guild_rep": None,
+            "rep_rewards": [],       # [{who, guild, amount}]
+            "requirements": [],      # [{who, guild, rank, max_rank, index, ladder}]
+            "guild": "",
             "blueprints": [],        # [{chance, items: [names]}]
             "difficulty": "",
             "difficulty_detail": {},
@@ -423,12 +464,36 @@ class _Extractor:
         if not info["contractor"]:
             info["contractor"] = info["faction"]
         for rep in _find_all(c.get("contractResults") or {}, "SReputationAmountParams"):
-            faction = self.record(rep.get("factionReputation"), depth=1) or {}
-            if not info["contractor"]:
-                info["contractor"] = _clean(_loc(self.loc, faction.get("displayName")))
+            faction_ref = rep.get("factionReputation")
+            guild = self.is_guild(faction_ref, rep.get("reputationScope"))
+            who = self.faction_name(faction_ref)
+            if not info["contractor"] and not guild:
+                info["contractor"] = who
             amount = (self.record(rep.get("reward"), depth=1) or {}).get("reputationAmount")
             if isinstance(amount, (int, float)) and amount > 0:
-                info["rep"] = (info["rep"] or 0) + int(amount)
+                key = "guild_rep" if guild else "rep"
+                info[key] = (info[key] or 0) + int(amount)
+                info["rep_rewards"].append({"who": who, "guild": guild, "amount": int(amount)})
+                if guild and who:
+                    info["guild"] = info["guild"] or who
+        # Every standing asked for: the contractor's own rank first (on the
+        # contract, or a prerequisite), then guild ranks (5.0 career boards).
+        own = None
+        if c.get("minStanding"):
+            own = self.requirement(handler.get("factionReputation"), handler.get("reputationScope"),
+                                   c.get("minStanding"), c.get("maxStanding"))
+            if own and not own["who"]:
+                own["who"] = info["contractor"] or info["faction"]
+        reqs = [own] if own else []
+        for req in where["requirements"]:
+            if own and not req["guild"]:
+                continue          # the contract's own standing overrides the generator's
+            reqs.append(req)
+        info["requirements"] = sorted(reqs, key=lambda r: r["guild"])
+        info["rep_rewards"].sort(key=lambda r: r["guild"])
+        for req in info["requirements"]:
+            if req["guild"] and req["who"]:
+                info["guild"] = info["guild"] or req["who"]
         for bp in _find_all(c.get("contractResults") or {}, "BlueprintRewards"):
             items = self.blueprint_pool(bp.get("blueprintPool"))
             if items:
@@ -497,7 +562,14 @@ def build(game, progress) -> dict:
                 info["id"] = guid
                 contracts[guid] = info
                 by_name.setdefault(debug, guid)
+    guilds: dict[str, set[str]] = {}
+    for info in contracts.values():
+        if info["guild"]:
+            members = guilds.setdefault(info["guild"], set())
+            if info["faction"] and info["faction"] != info["guild"]:
+                members.add(info["faction"])
     return {"format": FORMAT, "contracts": contracts, "by_name": by_name,
+            "guilds": {g: sorted(m) for g, m in sorted(guilds.items())},
             "blueprint_categories": _blueprint_categories(dc, ex, (packed, installed))}
 
 
@@ -626,6 +698,7 @@ class Contracts:
         self._contracts: dict[str, dict] = data.get("contracts") or {}
         self._by_name: dict[str, str] = data.get("by_name") or {}
         self._bp_categories: dict[str, str] = data.get("blueprint_categories") or {}
+        self.guilds: dict[str, list[str]] = data.get("guilds") or {}
 
     def __len__(self) -> int:
         return len(self._contracts)

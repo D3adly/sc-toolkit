@@ -331,6 +331,10 @@ def _rewards(m: Mission, info: dict | None) -> list[QLabel]:
     rep = m.rep if m.rep is not None else (info or {}).get("rep")
     if rep:
         chips.append(_label(f"+{rep:,} rep", "LiveReward", "Reputation with the contractor"))
+    guild_rep = (info or {}).get("guild_rep")
+    if guild_rep:
+        chips.append(_label(f"+{guild_rep:,} guild rep", "LiveReward",
+                            f"Reputation with {(info or {}).get('guild') or 'the guild'}"))
     fixed = (info or {}).get("payout") or {}
     if fixed.get("currency") == "merits":
         chips.append(_label(f"+{fixed['amount']:,} merits", "LiveReward"))
@@ -516,6 +520,9 @@ def _detail_rows(info: dict | None) -> list[tuple]:
         rows.append(("Where", ", ".join(dict.fromkeys(where))))
     if info.get("rank"):
         rows.append(("Rank", info["rank"] + (f" – {info['max_rank']}" if info.get("max_rank") else "")))
+    for req in info.get("requirements") or []:
+        if req.get("guild"):        # 5.0: the guild's rank is needed as well
+            rows.append(("Guild", f"{req['rank']} · {req['who']}", "Rank needed in the guild, on top of the contractor's"))
     for c in info.get("cargo") or []:
         low, high = c.get("min_scu") or 0, c.get("max_scu") or 0
         amount = f"{low:g} SCU" if not high or high == low else f"{low:g}–{high:g} SCU"

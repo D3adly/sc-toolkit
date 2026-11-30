@@ -581,6 +581,9 @@ class MainWindow(QMainWindow):
         elif command.startswith("events:") and config.ORG_EVENTS:    # the overlay's reminder: open that op
             self.show_launcher()
             self.open_tool("events", command.split(":", 1)[1] or None)
+        elif command == "craftplans-changed":  # a tick in the overlay's Craft tab: sync it
+            if self.sync is not None:
+                self.sync.craftplans_edited()
         elif command == "live-log-on":         # the overlay's "Turn on live log"
             self.gamelog_switch.setChecked(True)
 

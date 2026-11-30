@@ -1249,4 +1249,8 @@ BANDS = {"missions": MissionsBand, "session": SessionBand, "mining": MiningBand,
 
 
 def make(tool: str) -> QWidget:
+    if tool == "craft":
+        from app.ui.overlay_craft import CraftBand
+
+        return CraftBand()
     return BANDS[tool]()

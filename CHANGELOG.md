@@ -4,6 +4,8 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
+- Build plans (Craft Plans): the overlay has a new Craft tab showing your tracked plans from sc-toolbox.com, with the ore to mine, materials to tick off and crafted pips. Ticks sync back to your account.
+
 - **Org events are hidden for now.** The Events tool, its home tile and the overlay's next-op
   reminder are gone from the launcher, and it no longer checks sc-toolbox.com for events.
 - **Links to the specialist sites.** A mission's details open it on SCMDB (payouts and community

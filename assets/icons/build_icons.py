@@ -97,6 +97,29 @@ GLYPHS = {
 <rect x="63" y="24" width="11" height="5" rx="2" fill="{INK}" transform="rotate(-10 68 26)"/>
 <rect x="64.5" y="25.2" width="8" height="2.6" rx="1.3" fill="#e26a55" transform="rotate(-10 68 26)"/>
 """,
+    # A build plan: a blueprint sheet with a checklist, and a gear over its corner.
+    "craft": f"""
+<path d="M22 20 L86 20 L86 108 L22 108 Z" fill="url(#goldDark)"/>
+<path d="M26 16 L90 16 L90 104 L26 104 Z" fill="url(#gold)"/>
+<path d="M58 16 L90 16 L90 104 L58 104 Z" fill="url(#goldDark)" fill-opacity="0.35"/>
+<path d="M36 34 l5 5 l9 -10" fill="none" stroke="{INK}" stroke-width="3.6" stroke-linecap="round"
+      stroke-linejoin="round"/>
+<path d="M56 35 H80" stroke="{INK}" stroke-width="3.2" stroke-opacity="0.7" stroke-linecap="round"/>
+<path d="M36 56 l5 5 l9 -10" fill="none" stroke="{INK}" stroke-width="3.6" stroke-linecap="round"
+      stroke-linejoin="round"/>
+<path d="M56 57 H80" stroke="{INK}" stroke-width="3.2" stroke-opacity="0.7" stroke-linecap="round"/>
+<rect x="36" y="74" width="12" height="12" rx="2" fill="none" stroke="{INK}" stroke-width="3"
+      stroke-opacity="0.75"/>
+<path d="M56 80 H70" stroke="{INK}" stroke-width="3.2" stroke-opacity="0.5" stroke-linecap="round"/>
+<g transform="translate(92 92)">
+<path d="M-4 -24 H4 L5.5 -17 L11 -14.5 L17 -18.5 L22.5 -13 L18.5 -7 L21 -1.5 L28 0 V8 L21 9.5 L18.5 15
+         L22.5 21 L17 26.5 L11 22.5 L5.5 25 L4 32 H-4 L-5.5 25 L-11 22.5 L-17 26.5 L-22.5 21 L-18.5 15
+         L-21 9.5 L-28 8 V0 L-21 -1.5 L-18.5 -7 L-22.5 -13 L-17 -18.5 L-11 -14.5 L-5.5 -17 Z"
+      transform="translate(0 -4)" fill="url(#steel)" stroke="{INK}" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="0" cy="0" r="8" fill="{INK}"/>
+<circle cx="0" cy="0" r="4" fill="url(#steel)"/>
+</g>
+""",
     # Faceted ore crystals on rock, with scan arcs.
     "mining": f"""
 <path d="M18 106 L30 92 L52 88 L84 90 L104 98 L110 106 Z" fill="url(#goldDark)" fill-opacity="0.8"/>

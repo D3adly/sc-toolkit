@@ -38,8 +38,8 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from app import (channel as channel_mod, config, datahub, gamelog, hangar, loadouts, portal, settings, stats,
-                 stats_digest)
+from app import (channel as channel_mod, config, craftplans, datahub, gamelog, hangar, loadouts, portal, settings,
+                 stats, stats_digest)
 from app.channel import PERSISTENT_CHANNELS
 
 SYNC_CHANNELS = [c for c in PERSISTENT_CHANNELS if c]       # LIVE, HOTFIX
@@ -49,6 +49,8 @@ LIVE_INTERVAL_MS = 5 * 60_000         # other live changes at most this often
 HANGAR_DELAY_MS = 3_000               # after a local My Ships edit
 HANGAR_POLL_MS = 5 * 60_000           # website edits, while My Ships is open
 RETRY_MS = 2 * 60_000                 # after a failure
+CRAFT_DELAY_MS = 2_000                # after a build plan tick (here or in the overlay)
+CRAFT_POLL_MS = 5 * 60_000            # website edits to build plans
 
 
 def _log(message: str) -> None:
@@ -220,6 +222,35 @@ def apply_remote_loadouts(store: loadouts.Store, changes: list[dict]) -> None:
     store.loadouts = [lo for lo in store.loadouts if lo is not None]
 
 
+# -- build plans: the pure parts -------------------------------------------------------------
+
+def plan_to_input(p: craftplans.Plan) -> dict:
+    return {"id": p.id, "updatedAt": _iso_ms(p.updated_at or 1), "name": p.name or "Build plan", "state": p.state,
+            "yield": p.yield_pct, "items": p.items, "ores": p.ores, "deleted": p.deleted}
+
+
+def apply_remote_plans(store: craftplans.Store, changes: list[dict]) -> None:
+    """A change replaces the local plan unless the local one was edited later; deletions remove it."""
+    by_id = {p.id: i for i, p in enumerate(store.plans)}
+    for r in changes:
+        incoming = craftplans.plan_from({**r, "updated_at": _ms(r.get("updatedAt"))})
+        if incoming is None:
+            continue
+        i = by_id.get(incoming.id)
+        if i is not None and store.plans[i].updated_at > incoming.updated_at:
+            continue
+        if incoming.deleted:
+            if i is not None:
+                store.plans[i] = None      # type: ignore[call-overload]
+            continue
+        if i is None:
+            by_id[incoming.id] = len(store.plans)
+            store.plans.append(incoming)
+        else:
+            store.plans[i] = incoming
+    store.plans = [p for p in store.plans if p is not None]
+
+
 # -- the controller -------------------------------------------------------------------
 
 class SyncController(QObject):
@@ -231,6 +262,7 @@ class SyncController(QObject):
     status = Signal(str, str)
     hangar_updated = Signal()
     loadouts_updated = Signal()
+    craftplans_updated = Signal()
     owned_updated = Signal()
     needs_sign_in = Signal(str)
     _done = Signal(str, object)          # worker → UI thread: (job, result or exception)
@@ -258,11 +290,15 @@ class SyncController(QObject):
                                     timeout=lambda: self.request("hangar"))
         self._hangar_poll = QTimer(self, interval=HANGAR_POLL_MS, timeout=lambda: self.request("hangar"))
         self._retry = QTimer(self, singleShot=True, interval=RETRY_MS, timeout=lambda: self.request("startup"))
+        self._craft_timer = QTimer(self, singleShot=True, interval=CRAFT_DELAY_MS,
+                                   timeout=lambda: self.request("craftplans"))
+        self._craft_poll = QTimer(self, interval=CRAFT_POLL_MS, timeout=lambda: self.request("craftplans"))
         reader.add_listener(self._on_event)
         reader.session_ended.connect(lambda _sid: self.request("stats_live"))
         self.account.changed.connect(self._on_account)
         hangar.on_change(self._on_hangar_edit)
         loadouts.on_change(self._on_hangar_edit)
+        craftplans.on_change(self.craftplans_edited)
         self._on_account(self.account.state)
 
     # -- state ------------------------------------------------------------------------
@@ -282,9 +318,14 @@ class SyncController(QObject):
         if use != hangar.active():
             hangar.set_active(use)
             self.hangar_updated.emit()
+        if (account or None) != craftplans.active():
+            craftplans.set_active(account or None)
+            self.craftplans_updated.emit()
         if self.enabled:
             self.request("startup")
+            self._craft_poll.start()
         else:
+            self._craft_poll.stop()
             self._report()
 
     def set_enabled(self, on: bool) -> None:
@@ -334,6 +375,11 @@ class SyncController(QObject):
         if self.enabled and hangar.active():
             self._hangar_timer.start()
 
+    def craftplans_edited(self) -> None:
+        """A plan changed here or in the overlay (its IPC): sync soon."""
+        if self.enabled:
+            self._craft_timer.start()
+
     def hangar_opened(self) -> None:
         """My Ships is showing: sync now, and look for website edits now and then."""
         self.request("hangar")
@@ -382,6 +428,11 @@ class SyncController(QObject):
             self.hangar_updated.emit()
         if result.get("loadouts"):
             self.loadouts_updated.emit()
+        if result.get("craftplans"):
+            self.craftplans_updated.emit()
+            from app import ipc
+
+            ipc.send(ipc.OVERLAY, "craftplans-updated")
         if result.get("owned"):
             self.owned_updated.emit()
             from app import ipc
@@ -400,7 +451,8 @@ class SyncController(QObject):
         changed = self._job_hangar()
         self._upload_all_sessions()
         self._fetch_owned()
-        return {**changed, "owned": True}
+        plans = self._job_craftplans()
+        return {**changed, **plans, "owned": True}
 
     def _job_hangar(self) -> dict:
         account = self.account_id
@@ -487,6 +539,39 @@ class SyncController(QObject):
             loadouts.write(local)
         _log(f"loadouts: sent {len(send)}, got {len(reply.get('changes', []))}, rev {latest.rev}")
         return bool(reply.get("changes")) or first or bool(orphans)
+
+    def _job_craftplans(self) -> dict:
+        """Build plans both ways (scope blueprints), and the blueprint summaries plans show."""
+        account = self.account_id
+        if not account:
+            return {}
+        store = craftplans.read(account)
+        send = store.pending()
+        started = hangar.now_ms()
+        reply = self._api("POST", "/craft-plans/sync",
+                          {"sinceRev": store.rev, "changes": [plan_to_input(p) for p in send]})
+        latest = craftplans.read(account)
+        apply_remote_plans(latest, reply.get("changes", []))
+        # Tombstones the service now has can go.
+        sent_deleted = {p.id for p in send if p.deleted}
+        latest.plans = [p for p in latest.plans if not (p.deleted and p.id in sent_deleted and p.updated_at <= started)]
+        latest.rev = int(reply.get("rev") or 0)
+        latest.synced_ms = started
+        craftplans.write(latest)
+        got = bool(reply.get("changes"))
+        if latest.live():
+            got = self._refresh_blueprints() or got
+        _log(f"craft plans: sent {len(send)}, got {len(reply.get('changes', []))}, rev {latest.rev}")
+        return {"craftplans": got}
+
+    def _refresh_blueprints(self) -> bool:
+        """The website's blueprint summaries, when its game data version changed."""
+        data = self._api("GET", "/data/blueprints")
+        version = str(data.get("version") or "")
+        if version and version == craftplans.blueprints_version():
+            return False
+        craftplans.store_blueprints(version, (data.get("data") or {}).get("blueprints") or [])
+        return True
 
     # -- share links (online only; the UI calls these on its own thread) ---------------------
     def share_loadout(self, loadout_id: str) -> dict:

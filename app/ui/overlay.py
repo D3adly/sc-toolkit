@@ -60,6 +60,7 @@ TOOLS = {
     "mining": ("where ores spawn, radar signatures", "mining", QSize(480, 640), "Mining"),
     "salvage": ("which claim ship pays the most", "salvage", QSize(480, 620), "Salvage"),
     "maps": ("community one-page guides", "scmaps", QSize(560, 640), "Maps"),
+    "craft": ("your tracked build plans: ore to mine, items to craft", "craft", QSize(440, 600), "Craft"),
 }
 TOOL_ICON = QSize(20, 20)
 BAR_MIN_WIDTH = 400
@@ -1721,7 +1722,7 @@ class OverlayWindow(QWidget):
         its size (one for every tool, set by the user), so nothing to do."""
 
     def _make_panel(self, tool: str) -> QWidget:
-        from app.ui import overlay_live, overlay_panels
+        from app.ui import overlay_craft, overlay_live, overlay_panels
 
         return {
             "missions": overlay_live.MissionsPanel,
@@ -1729,7 +1730,15 @@ class OverlayWindow(QWidget):
             "maps": overlay_panels.MapsPanel,
             "mining": overlay_panels.MiningPanel,
             "salvage": overlay_panels.SalvagePanel,
+            "craft": overlay_craft.CraftPanel,
         }[tool]()
+
+    def reload_craft(self) -> None:
+        """The launcher synced build plan changes in."""
+        for panels in (self._panels, self._band_panels):
+            panel = panels.get("craft")
+            if panel is not None:
+                panel.reload()
 
     def collapse(self) -> None:
         self._collapse()
@@ -2191,6 +2200,7 @@ def run(parent_pid: int | None, layer_shell: bool = False) -> int:
         "live-log-off": lambda: _live_feed().set_enabled(False),
         "game-data-updated": lambda: (overlay.reload_game_data(), _live_feed().reload_lookups()),
         "owned-updated": lambda: _live_feed().reload_owned(),
+        "craftplans-updated": overlay.reload_craft,
         "quit": app.quit,
     }
     server.command.connect(lambda cmd: actions.get(cmd, lambda: None)())

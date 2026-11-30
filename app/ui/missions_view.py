@@ -605,8 +605,7 @@ class _DetailPage(QWidget):
         self.m, self.view = m, view
         c = m["c"]
         v = QVBoxLayout(self)
-        self.setMaximumWidth(940)
-        v.setContentsMargins(4, 0, 18, 22)
+        v.setContentsMargins(22, 18, 22, 22)
         v.setSpacing(10)
 
         # head
@@ -1452,7 +1451,17 @@ class MissionsView(kit.ToolPage):
     def _show_page(self, keep_scroll: bool = False) -> None:
         m, opts = self._history[-1]
         at = self.detail_scroll.verticalScrollBar().value() if keep_scroll else 0
-        self.detail_scroll.setWidget(_DetailPage(m, self, **opts))
+        # On a panel card, like the other tools' pages.
+        host = QWidget()
+        outer = QVBoxLayout(host)
+        outer.setContentsMargins(0, 0, 6, 0)
+        card = kit.panel()
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addWidget(_DetailPage(m, self, **opts))
+        outer.addWidget(card)
+        outer.addStretch(1)
+        self.detail_scroll.setWidget(host)
         self.detail_scroll.verticalScrollBar().setValue(at)
         for w in (self.tiles, self.filters, self.result):
             w.hide()

@@ -1129,6 +1129,26 @@ QInputDialog QLineEdit {{
     background: transparent;
     border-bottom: 2px solid {hud};
 }}
+/* The vertical overlay's tools: a column, the mark on the panel's side. */
+#BandTab[rail="right"], #BandTab[rail="left"] {{
+    border-bottom: none;
+    padding: 0;
+}}
+#BandTab[rail="right"] {{
+    border-left: 2px solid transparent;
+}}
+#BandTab[rail="left"] {{
+    border-right: 2px solid transparent;
+}}
+#BandTab[rail="right"]:checked {{
+    border-left: 2px solid {hud};
+}}
+#BandTab[rail="left"]:checked {{
+    border-right: 2px solid {hud};
+}}
+#OverlayRail, #OverlayBody {{
+    background: transparent;
+}}
 #BandTabCaption {{
     color: {text_secondary};
     font-family: "Rajdhani";

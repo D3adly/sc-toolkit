@@ -35,6 +35,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSiz
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QRegion, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -660,6 +661,7 @@ class _PanelFrame(QFrame):
         super().__init__(objectName="OverlayFrame")
         self.fill_alpha = 0.94
         self.header: QWidget | None = None
+        self.rail: QWidget | None = None
 
     def set_fill_alpha(self, alpha: float) -> None:
         self.fill_alpha = alpha
@@ -694,12 +696,18 @@ class _PanelFrame(QFrame):
         p.setPen(QPen(accent, 2.5))
         p.drawLine(pts[5], pts[0])
         p.drawLine(pts[2], pts[3])
+        sep = QColor(accent)
+        sep.setAlphaF(0.22)
+        p.setPen(QPen(sep, 1))
         if self.header is not None and self.header.isVisible():
-            sep = QColor(accent)
-            sep.setAlphaF(0.22)
-            p.setPen(QPen(sep, 1))
-            y = self.header.geometry().bottom() + 3.5
-            p.drawLine(QPointF(8, y), QPointF(w - 8, y))
+            top_left = self.header.mapTo(self, QPoint(0, 0))
+            y = top_left.y() + self.header.height() + 3.5
+            p.drawLine(QPointF(top_left.x(), y), QPointF(top_left.x() + self.header.width(), y))
+        body = self.findChild(QWidget, "OverlayBody")
+        if self.rail is not None and self.rail.isVisible() and body is not None and body.isVisible():
+            # Between the panel and the tools' column.
+            x = (self.rail.x() if self.rail.x() > body.x() else self.rail.geometry().right() + 1) + 0.5
+            p.drawLine(QPointF(x, 10), QPointF(x, h - 10))
 
 
 def hud_style(widget: QWidget, on: bool, up: bool = False) -> None:
@@ -1054,6 +1062,8 @@ class OverlayWindow(QWidget):
         large view is centred. Never (partly) off-screen."""
         if self._placing or self._manual:
             return
+        if not self.horizontal:
+            self._apply_rail_side()
         area = self._area(self._home + QPoint(self._bar_size.width() // 2, 12) if self._home else None)
         if self.horizontal and self._large is None:
             self._home = self._band_home()
@@ -1082,6 +1092,29 @@ class OverlayWindow(QWidget):
             self._placing = True
             self.move(target)
             self._placing = False
+
+    _rail_side = "right"
+
+    def _apply_rail_side(self) -> None:
+        """The tools' column goes on the screen-edge side: right, or left when the overlay's home is
+        on the left half of the screen (the panel then slides out to the right)."""
+        side = "right"
+        if self._home is not None:
+            area = self._area(self._home + QPoint(self._bar_size.width() // 2, 12))
+            if self._home.x() + self._bar_size.width() / 2 <= area.center().x():
+                side = "left"
+        if side == self._rail_side:
+            return
+        self._rail_side = side
+        self.frame.layout().setDirection(QBoxLayout.LeftToRight if side == "right" else QBoxLayout.RightToLeft)
+        # The panel's top-left corner is cut only when the panel (not the column) is on the left.
+        self.header.layout().setContentsMargins(_PanelFrame.CUT - 8 if side == "right" else 0, 0, 0, 0)
+        for btn in self.tool_group.buttons():
+            btn.setProperty("rail", side)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        self._sync_buttons()
+        self.frame.update()
 
     def _home_from(self, rect: QRect) -> QPoint:
         """The bar's home for a window at `rect` (after dragging or resizing it)."""
@@ -1193,34 +1226,41 @@ class OverlayWindow(QWidget):
         outer.setSizeConstraint(QLayout.SetNoConstraint)
         self.frame = _PanelFrame()
         outer.addWidget(self.frame)
-        v = QVBoxLayout(self.frame)
-        v.setContentsMargins(8, 2, 12, 12)
+        # The visor card: the open tool on one side, the tools as a column of tabs on the other (the
+        # screen-edge side: right, or left when the overlay sits on the left half; see _apply_rail_side).
+        # Collapsed, only the column is left: the panel slides into it.
+        row = QHBoxLayout(self.frame)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.body = QWidget(objectName="OverlayBody")
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(8, 2, 8, 12)
         v.setSpacing(6)
+        self.rail = QFrame(objectName="OverlayRail")
+        rail = QVBoxLayout(self.rail)
+        rail.setContentsMargins(0, 12, 0, _PanelFrame.CUT)       # clear of the cut corners
+        rail.setSpacing(0)
+        row.addWidget(self.body, stretch=1)
+        row.addWidget(self.rail)
+        self.frame.rail = self.rail
 
-        # Two rows (V3 "Visor Card"): the tools as tabs, then grip, status and buttons.
+        # The panel's top row: grip and the status line.
         self.header = QFrame(objectName="OverlayHeader")
-        rows = QVBoxLayout(self.header)
-        rows.setContentsMargins(0, 0, 0, 0)
-        rows.setSpacing(0)
-        tabs = QHBoxLayout()
-        tabs.setContentsMargins(_PanelFrame.CUT - 8, 0, 0, 0)   # clear of the cut corner
-        tabs.setSpacing(0)
-        rows.addLayout(tabs)
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
+        head = QHBoxLayout(self.header)
+        head.setContentsMargins(_PanelFrame.CUT - 8, 0, 0, 0)    # clear of the cut corner
         head.setSpacing(2)
-        rows.addLayout(head)
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(False)
         for i, (tool, (what, icon, _size, caption)) in enumerate(TOOLS.items(), 1):
             btn = _BandTab(None, caption, str(i))
-            btn.setFixedHeight(32)
+            btn.setFixedHeight(34)
+            btn.setProperty("rail", "right")
             btn.clicked.connect(lambda _c=False, t=tool: self.select_tool(t))
             self.tool_group.addButton(btn)
             btn.setProperty("tool", tool)
-            self._hint(btn, f"<b>{caption}</b> · {what} · <kbd>{i}</kbd>")
-            tabs.addWidget(btn)
-        tabs.addStretch(1)
+            self._hint(btn, f"<b>{caption}</b> · {what} · <kbd>{i}</kbd> · again: slide it in")
+            rail.addWidget(btn)
+        rail.addStretch(1)
         grip = QLabel("⠿", objectName="OverlayGrip")
         self._hint(grip, "<b>Drag</b> to move the overlay · near an edge it snaps flush to it")
         head.addWidget(grip)
@@ -1229,6 +1269,10 @@ class OverlayWindow(QWidget):
         self.status.setTextFormat(Qt.RichText)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         head.addWidget(self.status, stretch=1)
+        # The column's foot: click-through, minimise, layout, slide in/out, more.
+        controls = QVBoxLayout()
+        controls.setContentsMargins(0, 8, 0, 0)
+        controls.setSpacing(4)
         self.ct_btn = QPushButton(objectName="OverlayIcon")
         self.ct_btn.setCursor(Qt.PointingHandCursor)
         self.ct_btn.clicked.connect(self.toggle_click_through)
@@ -1238,19 +1282,24 @@ class OverlayWindow(QWidget):
             "<b>Click-through</b> " + ("on: clicks go to the game" if self.click_through
                                        else "off: the overlay takes clicks")
             + f" · <kbd>{hotkey_label('toggle-clickthrough')}</kbd>"))
-        head.addWidget(self.ct_btn)
         mini = _GlyphButton("minimise", self, QSize(30, 30))
         mini.clicked.connect(lambda: self.set_minimized(True))
         self._hint(mini, "<b>Minimise</b> to one line: objective, time on it, location")
-        head.addWidget(mini)
-        head.addWidget(self._layout_button(QSize(30, 30)))
+        self.slide_btn = QPushButton("", objectName="OverlayIcon")
+        self.slide_btn.setCursor(Qt.PointingHandCursor)
+        self.slide_btn.setFixedSize(30, 30)
+        self.slide_btn.clicked.connect(self._slide)
+        self._hint(self.slide_btn, lambda: "<b>Slide the panel in</b>: only the tools stay" if self.tool
+                   else "<b>Slide the panel out</b>: the last tool")
         self.menu_btn = QPushButton("⋯", objectName="OverlayIcon")
         self.menu_btn.setCursor(Qt.PointingHandCursor)
         self.menu_btn.setCheckable(True)
         self.menu_btn.setFixedSize(30, 30)
         self.menu_btn.toggled.connect(self._show_menu)
         self._hint(self.menu_btn, "<b>More</b>: background opacity, hide, settings")
-        head.addWidget(self.menu_btn)
+        for w in (self.ct_btn, mini, self._layout_button(QSize(30, 30)), self.slide_btn, self.menu_btn):
+            controls.addWidget(w, alignment=Qt.AlignHCenter)
+        rail.addLayout(controls)
         v.addWidget(self.header)
         self.frame.header = self.header
         self._update_status()
@@ -1675,8 +1724,10 @@ class OverlayWindow(QWidget):
             self._panels[tool] = panel
             self.stack.addWidget(panel)
         self.stack.setCurrentWidget(self._panels[tool])
+        self.body.setVisible(True)
         self.stack.setVisible(True)
         self.size_grip.setVisible(True)
+        self.state["last_tool"] = tool
         # The user's size, the same for every tool (the grip never goes below panel_min).
         self.setMinimumSize(self.panel_min())
         self.setMaximumSize(16777215, 16777215)
@@ -1701,8 +1752,8 @@ class OverlayWindow(QWidget):
 
     def panel_min(self) -> QSize:
         """The least size of the vertical panel: its header's tabs and buttons."""
-        m = self.frame.layout().contentsMargins()
-        width = self.header.minimumSizeHint().width() + m.left() + m.right() + 2
+        m = self.body.layout().contentsMargins()
+        width = self.header.minimumSizeHint().width() + m.left() + m.right() + self.rail.sizeHint().width() + 2
         return QSize(max(BAR_MIN_WIDTH, width), PANEL_MIN_HEIGHT)
 
     def _panel_size(self) -> QSize:
@@ -1751,8 +1802,17 @@ class OverlayWindow(QWidget):
         self.tool = None
         self.stack.setVisible(False)
         self.size_grip.setVisible(False)
+        self.body.setVisible(self.minimized)     # slid into the column; minimised keeps its line
         self._sync_buttons()
         self._fit_bar()
+
+    def _slide(self) -> None:
+        """The column's slide button: the panel in (only the tools stay), or out with the last tool."""
+        if self.tool is not None:
+            self._collapse()
+        else:
+            last = self.state.get("last_tool")
+            self.select_tool(last if last in TOOLS else next(iter(TOOLS)))
 
     def _fit_bar(self) -> None:
         """Collapsed (or minimised) size: as wide as the bar needs, as tall
@@ -1772,24 +1832,28 @@ class OverlayWindow(QWidget):
         if self.minimized:
             # Same width as the bar; the text wraps and the height follows it.
             width = max(self._bar_width, BAR_MIN_WIDTH)
-            m = self.frame.layout().contentsMargins()
+            m = self.body.layout().contentsMargins()
             inner = width - m.left() - m.right() - 2
             bar = self.mini_bar.heightForWidth(inner) if self.mini_bar.hasHeightForWidth() else -1
             height = max(bar, self.mini_bar.sizeHint().height()) + m.top() + m.bottom() + 2
             if not self.reminder.isHidden():     # (isVisible() is False while the overlay is hidden)
                 r = self.reminder.heightForWidth(inner) if self.reminder.hasHeightForWidth() else -1
-                height += max(r, self.reminder.sizeHint().height()) + self.frame.layout().spacing()
+                height += max(r, self.reminder.sizeHint().height()) + self.body.layout().spacing()
             hint.setHeight(height)
         else:
-            # As wide as the open panel: opening and closing a tool never moves the sides.
+            # Slid in: only the tools' column. Its home is still the open panel's (the bar size is the
+            # panel's width), so the column stays on the screen-edge side when the panel slides out.
             self._bar_need = self.panel_min().width()
-            width = self._panel_size().width()
-            self._bar_width = width
-            self._bar_size = QSize(width, hint.height())
+            self._bar_width = self._panel_size().width()
+            width = self.rail.sizeHint().width() + 2
+            hint.setHeight(self.rail.sizeHint().height() + 2)
+            self._bar_size = QSize(self._bar_width, hint.height())
         self.setFixedSize(width, hint.height())
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
         self.resize(width, hint.height())
+        if self.isVisible():
+            self._place()          # narrower or wider: the column keeps its side of the screen
 
     def _reminder_changed(self) -> None:
         """The reminder appeared, went or unfolded: a collapsed overlay fits it (an open panel
@@ -1811,6 +1875,8 @@ class OverlayWindow(QWidget):
         self.minimized = on
         self.header.setVisible(not on)
         self.status.setVisible(not on)
+        self.rail.setVisible(not on)
+        self.body.setVisible(True)
         self.mini_bar.setVisible(on)
         if on:
             self.mini_bar.start()
@@ -1890,16 +1956,26 @@ class OverlayWindow(QWidget):
             self._show_band_menu(on)
             return
         if on:
+            if self.tool is None and not self.minimized:
+                # Slid in, the column has no room for it: the panel slides out first.
+                self._slide()
             hud_style(self.menu, True)
             self.menu.sync()
             self.menu.adjustSize()
-            pos = self.menu_btn.mapTo(self, self.menu_btn.rect().bottomRight())
-            x = max(4, pos.x() - self.menu.width())
-            self.menu.move(x, pos.y() + 4)
+            if self.minimized:
+                pos = self.menu_btn.mapTo(self, self.menu_btn.rect().bottomRight())
+                x, y = max(4, pos.x() - self.menu.width()), pos.y() + 4
+            else:
+                # Beside the column, its foot level with the ⋯ button.
+                btn = self.menu_btn.mapTo(self, QPoint(0, self.menu_btn.height()))
+                rail = self.rail.mapTo(self, QPoint(0, 0))
+                x = rail.x() - self.menu.width() - 4 if self._rail_side == "right" else rail.x() + self.rail.width() + 4
+                x = max(4, min(x, self.width() - self.menu.width() - 4))
+                y = max(4, btn.y() - self.menu.height())
+            self.menu.move(x, y)
             self.menu.show()
             self.menu.raise_()
-            # Short bar (collapsed): the window grows so the menu fits inside it. An open
-            # panel keeps the user's size.
+            # Minimised: the window grows so the menu fits inside it. An open panel keeps the user's size.
             need = self.menu.geometry().bottom() + 8
             if self.tool is None and self.height() < need:
                 self._menu_grew = self.height()
@@ -1945,6 +2021,10 @@ class OverlayWindow(QWidget):
     def _sync_buttons(self) -> None:
         for btn in self.tool_group.buttons():
             btn.setChecked(btn.property("tool") == self.tool)
+        if hasattr(self, "slide_btn"):
+            towards_edge = "⇥" if self._rail_side == "right" else "⇤"
+            away = "⇤" if self._rail_side == "right" else "⇥"
+            self.slide_btn.setText(towards_edge if self.tool else away)
         if hasattr(self, "band_tabs"):
             for btn in self.band_tabs.buttons():
                 btn.setChecked(btn.property("tool") == self.tool)
@@ -2081,8 +2161,8 @@ class OverlayWindow(QWidget):
         (their buttons still click)."""
         if self.horizontal:
             return self.band_header.geometry().translated(self.band.pos()).contains(pos)
-        at = self.frame.mapFrom(self, pos)
-        return any(w.isVisible() and w.geometry().contains(at) for w in (self.header, self.status, self.mini_bar))
+        return any(w.isVisible() and QRect(w.mapTo(self, QPoint(0, 0)), w.size()).contains(pos)
+                   for w in (self.header, self.mini_bar, self.rail))
 
     def mousePressEvent(self, event):
         if self.horizontal and not self.band.geometry().contains(event.position().toPoint()):

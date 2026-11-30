@@ -150,9 +150,11 @@ class BandTest(unittest.TestCase):
             ov.select_tool(tool, force=True)
             settle()
             self.assertEqual((first.width() + 60, first.height() - 100), (ov.width(), ov.height()), tool)
+        right = ov.geometry().right()
         ov.collapse()
         settle()
-        self.assertEqual(first.width() + 60, ov.width())          # the bar keeps the panel's width
+        self.assertEqual(ov.rail.sizeHint().width() + 2, ov.width())   # slid in: only the tools' column
+        self.assertEqual(right, ov.geometry().right())                 # on the same (screen-edge) side
         ov2 = self.make(self.saved(ov))
         ov2.select_tool("session")
         settle()

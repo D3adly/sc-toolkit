@@ -4,6 +4,8 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
+- Overlay, vertical layout: the tools are now a column of tabs on the screen-edge side of the panel (right, or left when the overlay sits on the left half), with click-through, minimise, layout, slide and ⋯ at its foot. Collapsing slides the panel into the column, so only the tools stay on screen; click a tool (or the slide button) to bring it back.
+
 - Easier first start: the launcher finds your game by itself on first run (any drive, the running game, or the RSI Launcher's own log) and opens Settings only if it can't. It finds the RSI Launcher separately from the game, and every installed channel (LIVE, PTU, EPTU, TECH-PREVIEW, HOTFIX), even when they're in different folders.
 - Signing in now turns Sync online on (you can still turn it off).
 - Turning the overlay on also turns the live log on, which the overlay's Missions and Session tabs need.

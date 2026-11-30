@@ -52,10 +52,22 @@ def detect_channels(game_root: Path | None) -> list[str]:
     if not base.is_dir():
         return []
     found = []
+    elsewhere = _recorded(game_root)
     for name in CHANNELS:
-        if resolve_ci(base, name).is_dir():
+        if resolve_ci(base, name).is_dir() or name in elsewhere:
             found.append(name)
     return found
+
+
+def _recorded(game_root: Path) -> dict[str, str]:
+    """Channels the settings recorded in another folder (a PTU on another drive), for the game
+    folder the settings point at."""
+    from app import settings
+
+    current = settings.current()
+    if current.game_root is None or Path(current.game_root) != Path(game_root):
+        return {}
+    return current.channels()
 
 
 def pick_default_channel(game_root: Path | None) -> str | None:
@@ -69,6 +81,10 @@ def pick_default_channel(game_root: Path | None) -> str | None:
 
 def resolve_channel_paths(game_root: Path, channel: str) -> ChannelPaths:
     channel_root = resolve_ci(game_root, channel)
+    if not channel_root.is_dir():
+        elsewhere = _recorded(game_root).get(channel)
+        if elsewhere:
+            channel_root = Path(elsewhere)
     user_dir = resolve_ci(channel_root, "user", "client", "0")
     mappings_dir = resolve_ci(user_dir, "controls", "mappings")
     profile_dir = resolve_ci(user_dir, "Profiles", "default")

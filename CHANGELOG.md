@@ -4,7 +4,7 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
-- Easier first start: the launcher finds your game by itself on first run (any drive, the running game, or the RSI Launcher's own log) and opens Settings only if it can't.
+- Easier first start: the launcher finds your game by itself on first run (any drive, the running game, or the RSI Launcher's own log) and opens Settings only if it can't. It finds the RSI Launcher separately from the game, and every installed channel (LIVE, PTU, EPTU, TECH-PREVIEW, HOTFIX), even when they're in different folders.
 - Signing in now turns Sync online on (you can still turn it off).
 - Turning the overlay on also turns the live log on, which the overlay's Missions and Session tabs need.
 - The overlay switch warns when the game is in Fullscreen instead of Borderless.

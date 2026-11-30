@@ -318,7 +318,8 @@ class MainWindow(QMainWindow):
         if settings.validate_live_dir(settings.current().live_dir) is not None:
             found, cur = settings.autodetect(), settings.current()
             if found.live_dir:
-                settings.apply(replace(cur, live_dir=found.live_dir, launch_path=cur.launch_path or found.launch_path,
+                settings.apply(replace(cur, live_dir=found.live_dir, channel_dirs=found.channel_dirs,
+                                       launch_path=cur.launch_path or found.launch_path,
                                        rsi_log_path=cur.rsi_log_path or found.rsi_log_path,
                                        gameglass_path=cur.gameglass_path or found.gameglass_path))
 

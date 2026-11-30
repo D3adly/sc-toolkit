@@ -37,6 +37,19 @@ class Settings:
     update_check: bool = True                    # look for a new SC-Toolbox once a day (app.updater)
     update_prereleases: bool = False             # include beta versions
     changelog_seen: str = ""                     # version whose What's new was last opened
+    channel_dirs: str = ""                       # JSON {channel: folder}: every installed channel (may differ in root)
+
+    def channels(self) -> dict[str, str]:
+        """Installed channels and their folders: the ones found next to live_dir, plus any recorded
+        elsewhere (a PTU on another drive)."""
+        try:
+            extra = json.loads(self.channel_dirs) if self.channel_dirs else {}
+        except ValueError:
+            extra = {}
+        out = {k: str(v) for k, v in extra.items() if isinstance(k, str) and validate_live_dir(str(v)) is None}
+        if self.live_dir and validate_live_dir(self.live_dir) is None:
+            out.update(channels_under(Path(self.live_dir).parent))
+        return out
 
     @property
     def game_root(self) -> Path | None:
@@ -127,6 +140,69 @@ def game_window_mode(live_dir: str) -> str | None:
     return {"0": "windowed", "1": "fullscreen", "2": "borderless"}.get(match.group(1)) if match else None
 
 
+def _wine_prefixes() -> list[Path]:
+    home = Path.home()
+    return [home / "Games" / "star-citizen", home / "Games" / "star-citizen-prefix", home / ".wine",
+            home / "Games" / "lutris" / "star-citizen"]
+
+
+def channels_under(root: Path) -> dict[str, str]:
+    """The channel folders (with a Data.p4k) inside a StarCitizen folder."""
+    from app.channel import CHANNELS, resolve_ci
+
+    out: dict[str, str] = {}
+    if not root.is_dir():
+        return out
+    for channel in CHANNELS:
+        folder = resolve_ci(root, channel)
+        if validate_live_dir(str(folder)) is None:
+            out[channel] = str(folder)
+    return out
+
+
+def find_launcher(live_dir: str = "") -> str:
+    """The RSI Launcher (Windows), or the script that starts it (Linux), found on its own: the running
+    launcher, the usual install folders on every drive; on Linux sc-launch.sh in the game's Wine prefix."""
+    if sys.platform.startswith("win"):
+        try:
+            import psutil
+
+            for proc in psutil.process_iter(["name"]):
+                try:
+                    if (proc.info["name"] or "").lower() == "rsi launcher.exe":
+                        return proc.exe()
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    continue
+        except ImportError:
+            pass
+        import os
+        import string
+
+        places = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "rsilauncher"] if os.environ.get("LOCALAPPDATA") else []
+        for letter in string.ascii_uppercase:
+            drive = Path(f"{letter}:/")
+            if letter in "AB" or not drive.exists():
+                continue
+            for sub in ("Program Files/Roberts Space Industries", "Program Files (x86)/Roberts Space Industries",
+                        "Roberts Space Industries", "Games/Roberts Space Industries"):
+                places.append(drive / sub / "RSI Launcher")
+        for place in places:
+            exe = place / "RSI Launcher.exe"
+            if exe.is_file():
+                return str(exe)
+        return ""
+    prefixes = []
+    parts = Path(live_dir).parts if live_dir else ()
+    if "drive_c" in parts:
+        prefixes.append(Path(*parts[:parts.index("drive_c")]))
+    prefixes += _wine_prefixes()
+    for prefix in prefixes:
+        script = prefix / "sc-launch.sh"
+        if script.is_file():
+            return str(script)
+    return ""
+
+
 def _live_dir_of_running_game() -> Path | None:
     """The LIVE folder of a running StarCitizen.exe (its working folder or exe, walked up), if any."""
     try:
@@ -147,19 +223,23 @@ def _live_dir_of_running_game() -> Path | None:
     return None
 
 
-_LOGGED_LIVE = re.compile(r"([A-Za-z]:(?:\\\\|\\)[^\"\r\n()]*?StarCitizen(?:\\\\|\\)LIVE)")
+_LOGGED_CHANNEL = re.compile(
+    r"([A-Za-z]:(?:\\\\|\\)[^\"\r\n()]*?StarCitizen(?:\\\\|\\)(LIVE|HOTFIX|PTU|EPTU|TECH-PREVIEW))(?![A-Za-z-])")
 
 
-def live_dir_from_rsi_log(log: str) -> Path | None:
-    """The newest LIVE folder the RSI Launcher's log names ("C:\\…\\StarCitizen\\LIVE"), Windows only."""
+def channels_from_rsi_log(log: str) -> dict[str, Path]:
+    """Every channel folder the RSI Launcher's log names ("C:\\…\\StarCitizen\\PTU"), newest mention
+    wins; Windows paths, so Windows only."""
     if not log:
-        return None
+        return {}
     try:
         text = Path(log).read_text(encoding="utf-8", errors="replace")[-2_000_000:]
     except OSError:
-        return None
-    found = _LOGGED_LIVE.findall(text)
-    return Path(found[-1].replace("\\\\", "\\")) if found else None
+        return {}
+    out: dict[str, Path] = {}
+    for path, channel in _LOGGED_CHANNEL.findall(text):
+        out[channel] = Path(path.replace("\\\\", "\\"))
+    return out
 
 
 def find_rsi_log(live_dir: str = "", launch_path: str = "") -> str:
@@ -194,29 +274,17 @@ def find_rsi_log(live_dir: str = "", launch_path: str = "") -> str:
 
 
 def autodetect() -> Settings:
-    """Best guesses from standard install locations; empty fields where
-    nothing was found.
-    """
+    """Best guesses from the usual places, each found on its own: the game's channel folders (LIVE,
+    PTU…, which may sit under different folders) and the RSI Launcher (or a Linux launch script),
+    which is often installed somewhere else than the game. Empty fields where nothing was found."""
     found = Settings()
     home = Path.home()
-    candidates: list[tuple[Path, Path | None]] = []  # (LIVE dir, launch file)
-    if sys.platform.startswith("win"):
-        for base in (Path("C:/Program Files"), Path("D:/Program Files"), Path("C:/Games"), Path("D:/Games")):
-            rsi = base / "Roberts Space Industries"
-            candidates.append((rsi / "StarCitizen" / "LIVE", rsi / "RSI Launcher" / "RSI Launcher.exe"))
-    else:
-        # LUG Helper's default prefix, then other common Wine managers.
-        prefixes = [home / "Games" / "star-citizen", home / "Games" / "star-citizen-prefix",
-                    home / ".wine", home / "Games" / "lutris" / "star-citizen"]
-        for prefix in prefixes:
-            rsi = prefix / "drive_c" / "Program Files" / "Roberts Space Industries"
-            candidates.append((rsi / "StarCitizen" / "LIVE", prefix / "sc-launch.sh"))
+    roots: list[Path] = []            # folders that may hold StarCitizen/<channel>
+    channels: dict[str, str] = {}
     running = _live_dir_of_running_game()
     if running:
-        candidates.insert(0, (running, None))
+        roots.append(running.parent)
     if sys.platform.startswith("win"):
-        # Any drive, the usual folder names; then the RSI Launcher's own log, which names the
-        # install folder (a custom library folder too).
         import string
 
         for letter in string.ascii_uppercase:
@@ -225,16 +293,22 @@ def autodetect() -> Settings:
                 continue
             for sub in ("Program Files/Roberts Space Industries", "Roberts Space Industries",
                         "Games/Roberts Space Industries", "Games", ""):
-                candidates.append((drive / sub / "StarCitizen" / "LIVE", None))
-        logged = live_dir_from_rsi_log(find_rsi_log())
-        if logged:
-            candidates.append((logged, None))
-    for live, launch in candidates:
-        if validate_live_dir(str(live)) is None:
-            found.live_dir = str(live)
-            if launch is not None and launch.is_file():
-                found.launch_path = str(launch)
-            break
+                roots.append(drive / sub / "StarCitizen")
+        # The RSI Launcher's own log names each channel it installed (a custom library folder too).
+        for channel, folder in channels_from_rsi_log(find_rsi_log()).items():
+            if validate_live_dir(str(folder)) is None:
+                channels.setdefault(channel, str(folder))
+    else:
+        # LUG Helper's default prefix, then other common Wine managers.
+        for prefix in _wine_prefixes():
+            roots.append(prefix / "drive_c" / "Program Files" / "Roberts Space Industries" / "StarCitizen")
+    for root in roots:
+        for channel, folder in channels_under(root).items():
+            channels.setdefault(channel, folder)
+    if channels:
+        found.live_dir = channels.get("LIVE") or next(iter(channels.values()))
+        found.channel_dirs = json.dumps(channels)
+    found.launch_path = find_launcher(found.live_dir)
     found.rsi_log_path = find_rsi_log(found.live_dir, found.launch_path)
     names = ["GameGlass.exe"] if sys.platform.startswith("win") else ["GameGlass.AppImage", "GameGlass*.AppImage"]
     for folder in (home / "Downloads", home / "Applications", home / "Desktop"):

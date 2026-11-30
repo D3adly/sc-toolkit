@@ -197,8 +197,9 @@ class SettingsView(kit.ToolPage):
         )
         self.live = _PathRow(
             grid, 0, "Star Citizen LIVE folder",
-            "The LIVE folder inside StarCitizen (it contains Data.p4k). PTU / EPTU / TECH-PREVIEW "
-            "next to it are picked up automatically.",
+            "The LIVE folder inside StarCitizen (it contains Data.p4k). Other channels (PTU, EPTU, "
+            "TECH-PREVIEW, HOTFIX) next to it are picked up automatically; Auto-detect also finds ones "
+            "installed somewhere else.",
             folder=True, on_change=self._validate,
         )
         self.launch = _PathRow(
@@ -578,6 +579,8 @@ class SettingsView(kit.ToolPage):
     # -- actions ------------------------------------------------------------------
     def _autodetect(self) -> None:
         found = settings.autodetect()
+        if found.channel_dirs:
+            self._channel_dirs = found.channel_dirs
         for row, value in ((self.live, found.live_dir), (self.launch, found.launch_path),
                            (self.gameglass, found.gameglass_path)):
             if value and not row.value:
@@ -613,8 +616,11 @@ class SettingsView(kit.ToolPage):
         if live_err:
             self.live.set_status(False, live_err)
         else:
-            channels = channel_mod.detect_channels(Path(self.live.value).parent)
-            self.live.set_status(True, "Channels found: " + ", ".join(channels))
+            here = Path(self.live.value).parent
+            parts = []
+            for name, folder in self._channels().items():
+                parts.append(name if Path(folder).parent == here else f"{name} (in {Path(folder).parent})")
+            self.live.set_status(True, "Channels found: " + ", ".join(parts))
 
         launch_err = settings.validate_file(self.launch.value)
         self.launch.set_status(False if launch_err else True,
@@ -675,10 +681,19 @@ class SettingsView(kit.ToolPage):
         if not ipc.send(ipc.OVERLAY, "reset-position"):
             overlay.reset_saved_position()
 
+    def _channels(self) -> dict[str, str]:
+        """Every channel: the ones next to the LIVE folder, plus ones found elsewhere."""
+        probe = replace(settings.current(), live_dir=self.live.value,
+                        channel_dirs=getattr(self, "_channel_dirs", None) or settings.current().channel_dirs)
+        return probe.channels()
+
     def _save(self) -> None:
+        import json
+
         settings.apply(replace(
             settings.current(),
             live_dir=self.live.value,
+            channel_dirs=json.dumps(self._channels()) if self.live.value else "",
             launch_path=self.launch.value,
             gameglass_path=self.gameglass.value,
             backup_dir=self.backups.value,

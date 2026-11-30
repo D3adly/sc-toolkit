@@ -162,6 +162,13 @@ class UserCfg(unittest.TestCase):
         text = self.cfg.read_text()
         self.assertEqual(text.count("server.game.telemetry.enabled"), 1)
         self.assertIn("server.game.telemetry.debug.displayinfo = 1", text)
+        self.assertIn("grpc.client.server.enabled = 1", text)
+
+    def test_port_from_the_log(self):
+        exe = self.dir / "Bin64" / "StarCitizen.exe"
+        exe.parent.mkdir()
+        (self.dir / "Game.log").write_text("<t> [Notice] <GameTelemetry> Local services server is running on 127.0.0.1:2942 [x]\n")
+        self.assertEqual(telemetry.logged_port(exe), 2942)
 
     def test_no_file_yet(self):
         telemetry.enable_in_user_cfg(self.dir)

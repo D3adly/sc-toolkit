@@ -42,6 +42,7 @@ PACKAGE = "sc.game.telemetry.v1"
 SERVICE = f"/{PACKAGE}.GameTelemetryService"
 _PROTO_PREFIX = b"sc/game/telemetry/v1/"
 CACHE = config.CACHE_DIR / "telemetry"
+DEFAULT_PORT = 2942        # the game's default (grpc.client.server.port); LIVE 4.10 ignores the setting
 RETRY_SECONDS = 5.0
 STALE_SECONDS = 5.0       # no frame for this long: the feed counts as gone
 
@@ -54,7 +55,8 @@ FEED_KINDS = frozenset({"spawned", "death", "incapacitated", "location", "jurisd
 CFG_BEGIN = "-- SC-Toolbox: game data feed (begin)"
 CFG_END = "-- SC-Toolbox: game data feed (end)"
 CFG_SETTINGS = {
-    "server.game.telemetry.enabled": "1",
+    "grpc.client.server.enabled": "1",                 # host the local services server…
+    "server.game.telemetry.enabled": "1",              # …with the telemetry service on it
     "server.game.telemetry.debug.displayinfo": "1",    # FPS, ping, server FPS… for the monitor
 }
 
@@ -412,8 +414,24 @@ def exe_of(proc: psutil.Process) -> Path | None:
     return path if path.is_file() else None
 
 
+_RUNNING_RE = re.compile(rb"Local services server is running on [\d.]+:(\d+)")
+
+
+def logged_port(exe: Path | None) -> int | None:
+    """The port the game says its local services server runs on (Game.log, next to Bin64)."""
+    if exe is None:
+        return None
+    try:
+        with open(exe.parent.parent / "Game.log", "rb") as f:
+            found = _RUNNING_RE.findall(f.read())
+    except OSError:
+        return None
+    return int(found[-1]) if found else None
+
+
 def listening_ports(proc: psutil.Process) -> list[int]:
-    """The local TCP ports the game listens on (the telemetry server is one of them)."""
+    """The local TCP ports the game listens on (the telemetry server is one of them). Under Wine
+    a socket can belong to wineserver instead, so callers also try the logged and default ports."""
     try:
         conns = proc.net_connections(kind="tcp")
     except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):
@@ -487,7 +505,9 @@ class TelemetryReader(QObject):
                 # …/<channel>/Bin64/StarCitizen.exe
                 self.channel = exe.parent.parent.name.upper() if exe else ""
             self._set_state("connecting")
-            ports = ([self.port] if self.port else []) + [p for p in listening_ports(proc) if p != self.port]
+            exe = exe_of(proc)
+            ports = list(dict.fromkeys(p for p in (self.port, logged_port(exe), DEFAULT_PORT,
+                                                   *listening_ports(proc)) if p))
             for port in ports:
                 if self._stop.is_set():
                     return

@@ -21,7 +21,6 @@ datas = [
     (str(ROOT / "CHANGELOG.md"), "."),     # What's new (app.changelog)
     (str(assets / "ships.json"), "assets"),  # ship catalogue snapshot (app.ships)
     (str(assets / "refining.json"), "assets"),  # refining table (app.refining)
-    (str(assets / "telemetry.pb"), "assets"),  # game telemetry schema fallback (app.telemetry)
 ]
 
 # The app only uses QtCore, QtGui, QtWidgets and QtSvg (loadout icons); keep the rest of Qt out.

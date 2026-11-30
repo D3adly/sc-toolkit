@@ -32,7 +32,6 @@ class Settings:
     hotkey_clickthrough: str = "F8"              # overlay click-through on/off
     overlay_scale: str = ""                      # overlay text and controls, %: "" = automatic (by screen)
     gamelog_live_enabled: bool = False           # follow Game.log while playing (app.gamelog)
-    telemetry_enabled: bool = False              # 5.0 game data feed (app.telemetry, user.cfg)
     sync_enabled: bool = False                   # Sync online (app.sync): needs the live log and a sign-in
     update_check: bool = True                    # look for a new SC-Toolbox once a day (app.updater)
     update_prereleases: bool = False             # include beta versions

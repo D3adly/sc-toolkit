@@ -31,7 +31,6 @@ from app import (
 from app.backup import BackupInfo
 from app import hotkeys
 from app import process
-from app import telemetry
 from app.launch import LaunchController
 from app.overlay_host import OverlayHost
 from app.patchwatch import PatchWatcher
@@ -248,7 +247,6 @@ class MainWindow(QMainWindow):
         self.controller = LaunchController(self)
         self.game_watcher = process.GameWatcher(self)
         self.gamelog = gamelog.LiveReader(lambda: settings.current().game_root, self)
-        self.telemetry = telemetry.TelemetryReader(self)      # 5.0 game data feed
         self.controller.status_changed.connect(self._set_status)
         self.controller.session_started.connect(self._on_session_started)
         self.controller.game_started.connect(self._on_game_started)
@@ -336,10 +334,6 @@ class MainWindow(QMainWindow):
         self._history_jobs: set[gamelog.HistoryJob] = set()
         if start_overlay and settings.current().gamelog_live_enabled:
             self.gamelog.start()
-        self.telemetry.state_changed.connect(self._update_feed_hint)
-        if start_overlay and settings.current().telemetry_enabled:
-            self._write_feed_cfg(True)       # again: a game verify can replace user.cfg
-            self.telemetry.start()
         self._setup_updates(live=start_overlay)
         self.game_watcher.changed.connect(self._update_game_state)
         self.game_watcher.start()
@@ -618,55 +612,6 @@ class MainWindow(QMainWindow):
         else:
             self.gamelog.stop()
 
-    def _write_feed_cfg(self, on: bool) -> str:
-        """Switches the game's own feed on/off in each channel's user.cfg; returns an error, or ""."""
-        root = settings.current().game_root
-        errors = []
-        for ch in channel_mod.detect_channels(root):
-            try:
-                telemetry.enable_in_user_cfg(channel_mod.resolve_channel_paths(root, ch).channel_root, on)
-            except OSError as exc:
-                errors.append(f"{ch}: {exc.strerror or exc}")
-        return "; ".join(errors)
-
-    def _set_feed_enabled(self, on: bool) -> None:
-        if on != settings.current().telemetry_enabled:
-            settings.apply(replace(settings.current(), telemetry_enabled=on))
-        self._feed_error = self._write_feed_cfg(on)
-        if self._start_overlay:
-            ipc.send(ipc.OVERLAY, "feed-on" if on else "feed-off")
-            if on:
-                self.telemetry.start()
-            else:
-                self.telemetry.stop()
-        self._update_feed_hint()
-
-    def _update_feed_hint(self, state: str | None = None) -> None:
-        if getattr(self, "_feed_error", ""):
-            self.feed_hint.setText("Couldn't change user.cfg")
-            self.feed_hint.setToolTip(self._feed_error)
-            return
-        if not settings.current().telemetry_enabled:
-            self.feed_hint.setText("Off")
-            return
-        state = state or self.telemetry.state
-        self.feed_hint.setText({
-            "waiting": "Waiting for the game", "connecting": "Connecting",
-            "unavailable": "Restart the game to start it (5.0+)", "connected": "Connected",
-        }.get(state, "On"))
-
-    def _build_feed_switch(self) -> QWidget:
-        box, self.feed_hint, self.feed_switch = self._switch_box(
-            "Game data feed",
-            "From Star Citizen 5.0 the game itself can send live data to apps on this PC: your aUEC "
-            "balance, CrimeStat, where you are, quantum travel, your tracked mission and performance "
-            "(FPS, ping, server FPS). An official option of the game: nothing is read from its memory. "
-            "Turning this on switches it on in the game's user.cfg (each game folder: LIVE, PTU…); "
-            "it starts with the next game launch.",
-            settings.current().telemetry_enabled, self._set_feed_enabled)
-        self._update_feed_hint()
-        return box
-
     def _update_gamelog_hint(self, state: str | None = None) -> None:
         state = state or self.gamelog.state
         self.gamelog_hint.setText({"waiting": "Waiting for the game", "reading": "Reading Game.log"}.get(state, "Off"))
@@ -713,7 +658,6 @@ class MainWindow(QMainWindow):
     def _on_about_to_quit(self) -> None:
         self.overlay.stop()
         self.gamelog.stop()
-        self.telemetry.stop()
         for job in list(self._history_jobs):
             job.cancel()
         if self.tray is not None:
@@ -791,7 +735,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(_section_label("IN GAME"))
         layout.addWidget(self._build_overlay_switch())
         layout.addWidget(self._build_gamelog_switch())
-        layout.addWidget(self._build_feed_switch())
         layout.addWidget(self._build_sync_switch())
 
         layout.addSpacing(10)

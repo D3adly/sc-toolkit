@@ -137,11 +137,6 @@ class SessionTracker(QObject):
         self.incapacitated = 0
         self.qt_jumps = 0
         self.blueprints: list[tuple[datetime | None, str, str]] = []   # (when, name, mission title)
-        # From the 5.0 game data feed (app.telemetry) only:
-        self.balance: int | None = None          # aUEC now
-        self.balance_start: int | None = None    # aUEC when the feed first said (this session)
-        self.crimestat: int | None = None
-        self.snapshot = None                     # the latest telemetry.Snapshot (perf, vitals, QT…)
         self.feed: deque[FeedItem] = deque(maxlen=MAX_FEED)
 
     # -- views ----------------------------------------------------------------
@@ -379,30 +374,6 @@ class SessionTracker(QObject):
 
     def _on_fatal_collision(self, e: Event, d: dict) -> None:
         self._say(e, "bad", f"Lost {d.get('ship', 'ship')} in a collision")
-
-    def set_snapshot(self, snap) -> None:
-        """Every feed frame (~20 a second): kept, not signalled; views read it on their own clock."""
-        self.snapshot = snap
-
-    @property
-    def balance_change(self) -> int | None:
-        if self.balance is None or self.balance_start is None:
-            return None
-        return self.balance - self.balance_start
-
-    def _on_balance(self, e: Event, d: dict) -> None:
-        self.balance = d.get("balance")
-        if self.balance_start is None:
-            self.balance_start = self.balance
-        delta = d.get("delta")
-        if delta:
-            self._say(e, "good" if delta > 0 else "info", f"{delta:+,} aUEC")
-
-    def _on_crimestat(self, e: Event, d: dict) -> None:
-        level = d.get("level")
-        if self.crimestat is not None and level is not None and level != self.crimestat:
-            self._say(e, "bad" if level > self.crimestat else "info", f"CrimeStat {level}")
-        self.crimestat = level
 
     def _on_refinery_complete(self, e: Event, d: dict) -> None:
         if (e.time and self.joined

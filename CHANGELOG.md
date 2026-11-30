@@ -2,24 +2,6 @@
 
 What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The newest version is at the top.
 
-## Unreleased
-
-Getting ready for Star Citizen 5.0.
-
-- **Game data feed (5.0).** Star Citizen 5.0 can send live data from the game itself to apps on
-  your PC: an official option of the game, nothing is read from its memory. The new GAME DATA FEED
-  switch under IN GAME turns it on in the game's user.cfg (it starts with the next game launch)
-  and shows whether it's connected. While it is, the overlay's Session follows where you are,
-  your ship, quantum travel, deaths and jurisdiction from the game directly instead of Game.log,
-  and its recent moments show your aUEC balance going up and down and CrimeStat changes. The
-  live log still brings contracts, payouts and blueprints.
-- **Guild ranks on missions (5.0).** 5.0 groups contractors into guilds (United Resource Workers,
-  Mercenary Guild, Interstellar Transport Guild, Academy of Science), and their career-board
-  missions need a rank in the guild as well as with the contractor. The Missions tool shows both
-  ranks on each card and in the details, says how much rep a mission pays to the contractor and
-  to its guild, can filter by guild and sort by guild rep. The overlay's mission details show the
-  guild rank and the guild rep too.
-
 ## 0.8.0 (2026-11-25)
 
 The overlay, redesigned: a new horizontal layout along the top of the screen, and a new look made

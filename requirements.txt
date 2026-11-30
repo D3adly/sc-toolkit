@@ -6,9 +6,6 @@ PySide6_WebEngine==6.12.0.140
 shiboken6==6.12.0
 platformdirs==4.12.1
 psutil==7.2.2
-# Star Citizen 5.0's local game telemetry feed (app.telemetry): gRPC + protobuf.
-grpcio==1.85.4
-protobuf==7.36.2
 pysdl2==0.9.17
 pysdl2-dll==2.32.10
 jeepney==0.9.0; sys_platform == "linux"

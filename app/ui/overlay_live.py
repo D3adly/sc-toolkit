@@ -6,12 +6,6 @@ The overlay runs its own app.gamelog.LiveReader, gated by the launcher's
 LIVE LOG switch (setting `gamelog_live_enabled`; the launcher tells a
 running overlay when it changes). The reader replays the session from its
 first line, so the tabs are complete even when opened mid-session.
-
-From 5.0 the game can also serve live data itself (app.telemetry, setting `telemetry_enabled`,
-the launcher's GAME DATA FEED switch). While its frames arrive, the live log events it covers
-(location, jurisdiction, armistice, ship, quantum travel, spawn/death: telemetry.FEED_KINDS) are
-taken from the feed instead; the log still brings contracts, payouts, blueprints and the session
-so far. The feed adds the aUEC balance, CrimeStat and the latest snapshot (performance, vitals).
 """
 
 from __future__ import annotations
@@ -27,7 +21,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.channel import PERSISTENT_CHANNELS
-from app import channel as channel_mod, contracts, datahub, gamelog, ipc, settings, telemetry
+from app import channel as channel_mod, contracts, datahub, gamelog, ipc, settings
 from app.stats import pretty
 from app.tracker import BLUEPRINT_WINDOW_SECONDS, Mission, SessionTracker
 from app.ui.overlay_panels import _Clickable, _ScrollPanel, _label, _log
@@ -58,22 +52,9 @@ class LiveFeed(QObject):
         # Bound methods of QObjects in this thread: the reader emits from its
         # worker thread, so Qt queues these onto the GUI thread, in order.
         self.reader.session_started.connect(self._on_session_started)
-        self.reader.event.connect(self._from_log)
+        self.reader.event.connect(self.tracker.add)
         self.reader.state_changed.connect(self._on_state_changed)
         self.tracker.changed.connect(self.changed.emit)
-        # The 5.0 game data feed, behind its own switch.
-        self.telemetry = telemetry.TelemetryReader(self)
-        self.feed_enabled = settings.load().telemetry_enabled
-        self.telemetry.event.connect(self.tracker.add)
-        self.telemetry.snapshot.connect(self.tracker.set_snapshot)
-        self.telemetry.state_changed.connect(self._on_state_changed)
-
-    def _from_log(self, event: gamelog.Event) -> None:
-        """Log events, minus what the feed already reports live (the catch-up backlog always
-        counts: the feed has no history)."""
-        if not event.backlog and event.kind in telemetry.FEED_KINDS and self.telemetry.live:
-            return
-        self.tracker.add(event)
 
     def _on_session_started(self, session_id: str) -> None:
         self.tracker.new_session(session_id, self.reader.channel)
@@ -91,16 +72,6 @@ class LiveFeed(QObject):
         self._load_lookups()
         if self.enabled:
             self.reader.start()
-        if self.feed_enabled:
-            self.telemetry.start()
-        self.changed.emit()
-
-    def set_feed_enabled(self, on: bool) -> None:
-        self.feed_enabled = on
-        if on and self._wanted:
-            self.telemetry.start()
-        elif not on:
-            self.telemetry.stop()
         self.changed.emit()
 
     def set_enabled(self, on: bool) -> None:
@@ -360,10 +331,6 @@ def _rewards(m: Mission, info: dict | None) -> list[QLabel]:
     rep = m.rep if m.rep is not None else (info or {}).get("rep")
     if rep:
         chips.append(_label(f"+{rep:,} rep", "LiveReward", "Reputation with the contractor"))
-    guild_rep = (info or {}).get("guild_rep")
-    if guild_rep:
-        chips.append(_label(f"+{guild_rep:,} guild rep", "LiveReward",
-                            f"Reputation with {(info or {}).get('guild') or 'the guild'}"))
     fixed = (info or {}).get("payout") or {}
     if fixed.get("currency") == "merits":
         chips.append(_label(f"+{fixed['amount']:,} merits", "LiveReward"))
@@ -549,9 +516,6 @@ def _detail_rows(info: dict | None) -> list[tuple]:
         rows.append(("Where", ", ".join(dict.fromkeys(where))))
     if info.get("rank"):
         rows.append(("Rank", info["rank"] + (f" – {info['max_rank']}" if info.get("max_rank") else "")))
-    for req in info.get("requirements") or []:
-        if req.get("guild"):        # 5.0: the guild's rank is needed as well
-            rows.append(("Guild", f"{req['rank']} · {req['who']}", "Rank needed in the guild, on top of the contractor's"))
     for c in info.get("cargo") or []:
         low, high = c.get("min_scu") or 0, c.get("max_scu") or 0
         amount = f"{low:g} SCU" if not high or high == low else f"{low:g}–{high:g} SCU"

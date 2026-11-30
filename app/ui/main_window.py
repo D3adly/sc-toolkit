@@ -57,6 +57,7 @@ RAIL_ITEMS = [
     ("salvage", "salvage", "Salvage"),
     ("stats", "stats", "My Stats"),
     ("hangar", "hangar", "My Ships"),
+    ("craft", "craft", "Craft Plans"),
     ("maps", "scmaps", "Maps"),
     ("bindings", "joystick", "Bindings"),
 ]
@@ -1031,6 +1032,7 @@ class MainWindow(QMainWindow):
             ("salvage", "salvage", "Salvage Claims", "Which claim ship pays the most"),
             ("stats", "stats", "My Stats", "Your play time, missions and earnings"),
             ("hangar", "hangar", "My Ships", "Your pledged and in-game ships"),
+            ("craft", "craft", "Craft Plans", "Plan a build, tick it off in the overlay"),
             ("maps", "scmaps", "SC Maps", "One-page guides by Mr Kraken"),
             ("bindings", "joystick", "Joystick Bindings", "See and rebind every button"),
             ("web", "app", "sc-toolbox.com", "Blueprints and the Ship Database, online"),
@@ -1274,6 +1276,12 @@ class MainWindow(QMainWindow):
             from app.ui.hangar_view import HangarView
 
             view = HangarView()
+            if self.sync is not None:
+                view.attach_sync(self.sync)
+        elif key == "craft":
+            from app.ui.craft_view import CraftView
+
+            view = CraftView()
             if self.sync is not None:
                 view.attach_sync(self.sync)
         elif key == "maps":

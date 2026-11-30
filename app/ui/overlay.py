@@ -2189,6 +2189,8 @@ def run(parent_pid: int | None, layer_shell: bool = False) -> int:
         "reset-position": overlay.reset_position,
         "live-log-on": lambda: _live_feed().set_enabled(True),
         "live-log-off": lambda: _live_feed().set_enabled(False),
+        "feed-on": lambda: _live_feed().set_feed_enabled(True),
+        "feed-off": lambda: _live_feed().set_feed_enabled(False),
         "game-data-updated": lambda: (overlay.reload_game_data(), _live_feed().reload_lookups()),
         "owned-updated": lambda: _live_feed().reload_owned(),
         "quit": app.quit,

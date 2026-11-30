@@ -6,6 +6,12 @@ The overlay runs its own app.gamelog.LiveReader, gated by the launcher's
 LIVE LOG switch (setting `gamelog_live_enabled`; the launcher tells a
 running overlay when it changes). The reader replays the session from its
 first line, so the tabs are complete even when opened mid-session.
+
+From 5.0 the game can also serve live data itself (app.telemetry, setting `telemetry_enabled`,
+the launcher's GAME DATA FEED switch). While its frames arrive, the live log events it covers
+(location, jurisdiction, armistice, ship, quantum travel, spawn/death: telemetry.FEED_KINDS) are
+taken from the feed instead; the log still brings contracts, payouts, blueprints and the session
+so far. The feed adds the aUEC balance, CrimeStat and the latest snapshot (performance, vitals).
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.channel import PERSISTENT_CHANNELS
-from app import channel as channel_mod, contracts, datahub, gamelog, ipc, settings
+from app import channel as channel_mod, contracts, datahub, gamelog, ipc, settings, telemetry
 from app.stats import pretty
 from app.tracker import BLUEPRINT_WINDOW_SECONDS, Mission, SessionTracker
 from app.ui.overlay_panels import _Clickable, _ScrollPanel, _label, _log
@@ -52,9 +58,22 @@ class LiveFeed(QObject):
         # Bound methods of QObjects in this thread: the reader emits from its
         # worker thread, so Qt queues these onto the GUI thread, in order.
         self.reader.session_started.connect(self._on_session_started)
-        self.reader.event.connect(self.tracker.add)
+        self.reader.event.connect(self._from_log)
         self.reader.state_changed.connect(self._on_state_changed)
         self.tracker.changed.connect(self.changed.emit)
+        # The 5.0 game data feed, behind its own switch.
+        self.telemetry = telemetry.TelemetryReader(self)
+        self.feed_enabled = settings.load().telemetry_enabled
+        self.telemetry.event.connect(self.tracker.add)
+        self.telemetry.snapshot.connect(self.tracker.set_snapshot)
+        self.telemetry.state_changed.connect(self._on_state_changed)
+
+    def _from_log(self, event: gamelog.Event) -> None:
+        """Log events, minus what the feed already reports live (the catch-up backlog always
+        counts: the feed has no history)."""
+        if not event.backlog and event.kind in telemetry.FEED_KINDS and self.telemetry.live:
+            return
+        self.tracker.add(event)
 
     def _on_session_started(self, session_id: str) -> None:
         self.tracker.new_session(session_id, self.reader.channel)
@@ -72,6 +91,16 @@ class LiveFeed(QObject):
         self._load_lookups()
         if self.enabled:
             self.reader.start()
+        if self.feed_enabled:
+            self.telemetry.start()
+        self.changed.emit()
+
+    def set_feed_enabled(self, on: bool) -> None:
+        self.feed_enabled = on
+        if on and self._wanted:
+            self.telemetry.start()
+        elif not on:
+            self.telemetry.stop()
         self.changed.emit()
 
     def set_enabled(self, on: bool) -> None:

@@ -126,6 +126,10 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # SHA-256 of each download, for checking one by hand (sc-toolbox.com/safety explains how).
+      - name: Checksums
+        run: cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*

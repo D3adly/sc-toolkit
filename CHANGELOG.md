@@ -9,6 +9,9 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 - **Links to the specialist sites.** A mission's details open it on SCMDB (payouts and community
   ratings), a resource picked in the Mining Finder has its prices on UEX, and a ship in My Ships
   opens on SPViewer (flight performance) next to Erkul.
+- **"Is it safe?"** Settings links to sc-toolbox.com/safety: what the launcher and overlay read,
+  what they change (only when you ask), what they never do, and how to check your download.
+  Releases now also come with a SHA256SUMS.txt.
 
 ## 0.8.0 (2026-11-25)
 

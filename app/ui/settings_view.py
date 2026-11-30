@@ -371,7 +371,8 @@ class SettingsView(kit.ToolPage):
         about = QLabel(
             f"SC-Toolbox v{__version__} · GPL-3.0 · "
             f"<a style='color:{PALETTE['info']}' href='https://github.com/D3adly/sc-toolkit'>"
-            "github.com/D3adly/sc-toolkit</a>",
+            "github.com/D3adly/sc-toolkit</a> · "
+            f"<a style='color:{PALETTE['info']}' href='https://sc-toolbox.com/safety'>Is it safe?</a>",
             objectName="MutedText",
         )
         about.setOpenExternalLinks(True)

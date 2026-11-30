@@ -11,9 +11,15 @@ Per contract (keys of each record):
   limited to, when narrower than a system), rank (minimum standing,
   localized), rank_index (its step on the contractor's ladder, 0 = the
   first) and rank_ladder, max_rank, crimestat range, needs_completed
-  (earlier contracts required), max_players, can_share, once_only
+  (earlier completions required) and needs ([{id, count}]: the contracts
+  that count for it), max_players, can_share, once_only
 - rewards: rep, blueprints [{chance, items}], items [{name, amount}] (e.g.
-  scrip), payout (fixed amounts only), calculated_payout, partial_payout
+  scrip), payout (fixed amounts only), calculated_payout, partial_payout,
+  partial_bands ([{min, max, multiplier}]: done min–max % pays multiplier ×
+  the reward), buy_in (aUEC you pay to take it); rules (re-accepting and
+  cooldowns, minutes); enemies [{stage, kind, name, count, target}];
+  legacy (an older, MissionBrokerEntry based contract: fixed pay, mostly
+  Covalex hauling)
 - combat: "ship" and/or "fps" when the mission spawns hostile ships /
   hostile people on foot (see `_Extractor.combat`)
 - work: stages [{name, kind, starts_active}] and flow (the template's
@@ -46,7 +52,7 @@ from app import config
 from app.datacore import DataCore
 
 CACHE = config.CACHE_DIR / "contracts"
-FORMAT = 9  # bump when the extracted shape changes
+FORMAT = 10  # bump when the extracted shape changes
 # A localization installed next to the game (e.g. StarStrings) overrides the
 # packed one, and the log shows its names ("Received Blueprint: …").
 INSTALLED_INI = ("Data", "Localization", "english", "global.ini")
@@ -73,7 +79,8 @@ def _loc(table: dict[str, str], key, fallback: str = "") -> str:
 def _clean(text: str) -> str:
     """Localized text → plain text (markup tags and ~mission(...) tokens out)."""
     text = _MARKUP_RE.sub("", text.replace("\\n", "\n"))
-    text = re.sub(r"~mission\([^)]*\)", "…", text)
+    # The placeholder's name ("[Location]", "[Target Name]") instead of "…".
+    text = re.sub(r"~mission\(([^)|]*)[^)]*\)", lambda m: f"[{_token(m.group(1))}]", text)
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
@@ -82,6 +89,23 @@ def _title(text: str) -> str:
     which the overlay shows as chips anyway."""
     text = _clean(text)
     return re.sub(r"\s*\[(?:[\d,]+ Rep|BP)\]\*?", "", text).strip()
+
+
+def _token(name: str) -> str:
+    """'TargetName' / 'location' / 'Item1' → 'Target Name' / 'Location' / 'Item 1'."""
+    words = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.strip()))
+    return words[:1].upper() + words[1:] if words else "…"
+
+
+def _enemy_label(raw: str) -> str:
+    """a spawn group's or property's dev name in words: "Techi x 1 - SC C" → "Techie",
+    "BP_SpawnDescription_EliminateAll" → "Eliminate All", "Wave1" → "Wave 1"."""
+    text = re.sub(r"\s*x\s*\d+.*$|\s+-\s+.*$", "", raw)
+    text = re.sub(r"(?i)(?:npc)?spawn_?descriptions?|(?<![a-z])bp(?![a-z])|_bp$|^bp_", " ", text)
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|_", " ", text)
+    text = re.sub(r"\bTechi\b", "Techie", re.sub(r"(?i)\bship$", "", re.sub(r"\s+", " ", text).strip())).strip()
+    text = re.sub(r"\b0(\d)\b", r"\1", text)
+    return text[:1].upper() + text[1:]
 
 
 def _find_all(obj, type_name: str, out: list | None = None) -> list:
@@ -123,8 +147,11 @@ def _words(name: str) -> str:
 
 
 class _Extractor:
-    def __init__(self, dc: DataCore, loc: dict[str, str]):
+    def __init__(self, dc: DataCore, loc: dict[str, str], mission_loc: dict[str, str] | None = None):
         self.dc, self.loc = dc, loc
+        # Mission titles and descriptions in the game's own words (not an installed community
+        # localization such as StarStrings, which rewrites them).
+        self.mission_loc = mission_loc or loc
         self._records: dict[str, dict | None] = {}
         self._items: dict[str, str] = {}
         self._templates: dict[str, dict] = {}
@@ -197,6 +224,7 @@ class _Extractor:
             "deadline_minutes": deadline.get("missionCompletionTime")
             if (deadline.get("missionCompletionTime") or 0) > 0 else None,
             "partial_payout": bool(t.get("partialRewardPayout")),
+            "partial_bands": self.partial_bands(t.get("partialRewardPayout")),
             "stages": stages,
             "flow": flow,
             "cargo": self.cargo(t.get("contractProperties") or []),
@@ -256,13 +284,97 @@ class _Extractor:
                     kinds.add("fps")
         return [k for k in ("ship", "fps") if k in kinds]
 
+    def enemies(self, spawns: dict[str, dict]) -> list[dict]:
+        """the hostiles each stage spawns: [{stage, kind: "fps" | "ship", name, count}]."""
+        out = []
+        for var, value in spawns.items():
+            stage = _enemy_label(var) if not var.isdigit() else ""
+            for group in _find_all(value, "SpawnDescription_NPC_Group"):
+                count, hostile = 0, False
+                for npc in _find_all(group, "SpawnDescription_NPCOption"):
+                    auto = npc.get("autoSpawnSettings") or {}
+                    tags = self._tags(auto.get("positiveCharacterTags"), npc.get("identifierTags"))
+                    if auto.get("missionAlliedMarker") or tags & self.HARMLESS_NPC_TAGS:
+                        continue
+                    hostile = True
+                    count = max(count, int(auto.get("maxSpawns") or auto.get("maxGroupSize") or 0))
+                if hostile:
+                    raw = str(group.get("Name") or "")
+                    out.append({"stage": stage, "kind": "fps", "name": _enemy_label(raw) or "Hostiles",
+                                "count": count or None, "target": "target" in raw.lower()})
+            for group in _find_all(value, "SpawnDescription_ShipGroup"):
+                count, hostile = 0, False
+                for slot in _find_all(group, "SpawnDescription_ShipOptions"):
+                    options = [o for o in slot.get("options") or [] if isinstance(o, dict)]
+                    if not options:
+                        continue
+                    tags = self._tags(options[0].get("tags"), options[0].get("entityTags"))
+                    if tags & self.FRIENDLY_SHIP_TAGS:
+                        continue
+                    if any(t.startswith("HumanPilot") for t in tags) or tags & self.HOSTILE_SHIP_TAGS:
+                        hostile = True
+                        count += int(options[0].get("concurrentAmount") or 1)
+                if hostile:
+                    raw = str(group.get("Name") or "")
+                    out.append({"stage": stage, "kind": "ship", "name": _enemy_label(raw) or "Ships",
+                                "count": count or None, "target": "target" in raw.lower()})
+        return out
+
+    @staticmethod
+    def rules(avail: dict) -> dict:
+        """taking it again: after abandoning / failing, and the cooldowns (minutes)."""
+        def minutes(key):
+            v = avail.get(key)
+            return round(float(v), 1) if isinstance(v, (int, float)) and v > 0 else None
+        return {"reaccept_abandoned": bool(avail.get("canReacceptAfterAbandoning")),
+                "abandon_cooldown": minutes("abandonedCooldownTime"),
+                "reaccept_failed": bool(avail.get("canReacceptAfterFailing")),
+                "cooldown": minutes("personalCooldownTime") if avail.get("hasPersonalCooldown") else None}
+
+    def org_text(self, text: str, *roots) -> str:
+        """"~mission(Contractor|SalvageContractorTitle)" is the text the contractor's
+        MissionOrganization keeps under that tag (its string variants); filled in here."""
+        if "~mission(" not in text:
+            return text
+        orgs: dict[str, dict] = {}
+        for root in roots:
+            for prop in _find_all(root or {}, "MissionProperty"):
+                value = prop.get("value") or {}
+                if value.get("_type") != "MissionPropertyValue_Organization" or not prop.get("extendedTextToken"):
+                    continue
+                refs = [o for cond in value.get("matchConditions") or [] for o in (cond.get("organizations") or [])]
+                ref = value.get("debugForceChosenOrganization") or (refs[0] if len(refs) == 1 else None)
+                if isinstance(ref, str):
+                    orgs[prop["extendedTextToken"].lower()] = self.record(ref, depth=2) or {}
+
+        def variant(m: re.Match) -> str:
+            org = orgs.get(m.group(1).lower())
+            for v in ((org or {}).get("stringVariants") or {}).get("variants") or []:
+                tag = v.get("tag")
+                if isinstance(tag, str) and tag not in self._tag_names:
+                    self._tag_names[tag] = (self.dc.record(tag[1:], max_depth=1) or {}).get("tagName") or ""
+                if self._tag_names.get(tag) == m.group(2):
+                    return _loc(self.mission_loc, v.get("string"))
+            return m.group(0)
+        return re.sub(r"~mission\(([^|)]+)\|([^)]+)\)", variant, text)
+
+    def partial_bands(self, rewards) -> list[dict]:
+        """PartialContractRewards (inline or a record) → its bands, highest first."""
+        if isinstance(rewards, str):
+            rewards = self.record(rewards, depth=2)
+        bands = [{"min": r.get("minPercentage"), "max": r.get("maxPercentage"),
+                  "multiplier": round(float(r.get("currencyRewardMultiplier") or 0), 3)}
+                 for r in _find_all(rewards or {}, "PartialContractRewardRange")]
+        return sorted(bands, key=lambda b: -(b["min"] or 0))
+
     def mission_type(self, ref) -> str:
         rec = self.record(ref, depth=0) or {}
         return self.text(rec.get("LocalisedTypeName"), ref.split(".", 1)[-1] if isinstance(ref, str) else "")
 
     def cargo(self, properties) -> list[dict]:
         out = []
-        for order in _find_all(properties, "HaulingOrderContent_Resource"):
+        # (HaulingOrder_Resource: a legacy contract's hauling objective)
+        for order in _find_all(properties, "HaulingOrderContent_Resource") + _find_all(properties, "HaulingOrder_Resource"):
             res = self.record(order.get("resource"), depth=0) or {}
             name = self.text(res.get("displayName"), (order.get("resource") or "").split(".", 1)[-1])
             out.append({"resource": name, "min_scu": order.get("minSCU"), "max_scu": order.get("maxSCU")})
@@ -332,7 +444,7 @@ class _Extractor:
 
     def availability(self, prerequisites: list) -> dict:
         out: dict = {"systems": [], "locations": [], "rank": "", "rank_ref": None, "crimestat": None,
-                     "needs_completed": 0, "star_systems": set(), "places": []}
+                     "needs_completed": 0, "needs_tags": [], "star_systems": set(), "places": []}
         for p in prerequisites:
             if not isinstance(p, dict):
                 continue
@@ -356,8 +468,10 @@ class _Extractor:
                 out["crimestat"] = [p.get("minCrimeStat"), p.get("maxCrimeStat")]
             elif t == "ContractPrerequisite_CompletedContractTags":
                 # Without required tags the count means nothing (an intro only excludes itself once done).
-                if ((p.get("requiredCompletedContractTags") or {}).get("tags")):
+                tags = (p.get("requiredCompletedContractTags") or {}).get("tags") or []
+                if tags:
                     out["needs_completed"] = max(out["needs_completed"], p.get("requiredCountValue") or 0)
+                    out["needs_tags"] += tags
         return out
 
     def contract(self, c: dict, generator: str, defaults: dict[str, str], handler: dict | None = None) -> dict:
@@ -376,8 +490,8 @@ class _Extractor:
             "handler": handler.get("debugName") or "",
             "template": template.get("name", ""),
             "type": self.mission_type(type_override) if type_override else template.get("type", ""),
-            "title": _title(_loc(self.loc, params.get("Title"))),
-            "description": _clean(_loc(self.loc, params.get("Description"))),
+            "title": _title(self.org_text(_loc(self.mission_loc, params.get("Title")), handler, c)),
+            "description": _clean(self.org_text(_loc(self.mission_loc, params.get("Description")), handler, c)),
             "contractor": "",
             "faction": self.text((self.record(handler.get("factionReputation"), depth=1) or {}).get("displayName")),
             "illegal": template.get("illegal", False),
@@ -392,6 +506,13 @@ class _Extractor:
             "max_rank": self.standing(c.get("maxStanding")) if c.get("maxStanding") else "",
             "crimestat": where["crimestat"],
             "needs_completed": where["needs_completed"],
+            # Resolved to contracts by build() ("needs": [{id, count}]): the tags a chain needs, and
+            # the ones a success gives.
+            "needs_tags": where["needs_tags"],
+            "grants_tags": [(t.get("tag"), t.get("count") or 1)
+                            for r in _find_all(c.get("contractResults") or {}, "ContractResult_CompletionTags")
+                            if (r.get("missionResults") or [True])[0]
+                            for t in r.get("completionTags") or [] if isinstance(t, dict)],
             "est_minutes": results.get("timeToComplete") if (results.get("timeToComplete") or 0) > 0 else None,
             "deadline_minutes": template.get("deadline_minutes"),
             "stages": template.get("stages", []),
@@ -409,20 +530,26 @@ class _Extractor:
             "calculated_payout": False,
             "payout_estimate": None,  # aUEC, for calculated_payout (estimate_payout)
             "partial_payout": template.get("partial_payout", False),
+            # [{min, max, multiplier}]: done min–max % of it pays multiplier × the reward
+            "partial_bands": template.get("partial_bands", []),
             "items": [],             # [{name, amount}]
-            # The contract's own spawn settings override the template's.
-            "combat": self.combat({**template.get("spawns", {}),
-                                   **self.spawn_properties(handler.get("contractParams") or {}),
-                                   **self.spawn_properties(c)}),
+            "rules": self.rules(avail),
+            "buy_in": results.get("contractBuyInAmount") if (results.get("contractBuyInAmount") or 0) > 0 else None,
         }
+        # The contract's own spawn settings override the template's.
+        spawns = {**template.get("spawns", {}), **self.spawn_properties(handler.get("contractParams") or {}),
+                  **self.spawn_properties(c)}
+        info["combat"] = self.combat(spawns)
+        info["enemies"] = self.enemies(spawns)
         for prop in _find_all(c.get("paramOverrides") or {}, "MissionProperty"):
             if prop.get("missionVariableName") == "CompletionPercentage_BP":
                 values = [o.get("value") for o in _find_all(prop, "MissionPropertyValueOption_Integer")]
                 info["salvage_percent"] = values[0] if values else None
-        info["rank_index"], info["rank_ladder"] = self.rank_index(c.get("minStanding") or where["rank_ref"])
         contractor = params.get("Contractor")
         if contractor:
-            info["contractor"] = _clean(_loc(self.loc, contractor))
+            info["contractor"] = _clean(self.org_text(_loc(self.loc, contractor), handler, c))
+            if info["contractor"].startswith("["):
+                info["contractor"] = ""
         if not info["contractor"]:
             info["contractor"] = info["faction"]
         for rep in _find_all(c.get("contractResults") or {}, "SReputationAmountParams"):
@@ -447,9 +574,14 @@ class _Extractor:
             entity, amount = item.get("entityClass"), item.get("amount") or 1
             if entity:
                 info["items"].append({"name": self.item_name(entity), "amount": amount})
+        info["rank_index"], info["rank_ladder"] = self.rank_index(c.get("minStanding") or where["rank_ref"])
+        # the game fills the contractor placeholder with its name; do the same.
+        for token, value in (("[Contractor]", info["contractor"]), ("[Reputation Rank]", info["rank"])):
+            if value:
+                for key in ("title", "description"):
+                    info[key] = info[key].replace(token, value)
         profile = (_find_all(results, "ContractDifficulty") or [{}])[0]
         info["difficulty"] = (profile.get("difficultyProfile") or "").rsplit(".", 1)[-1]
-        info["payout_estimate"] = None
         # "Easy_PvE_only_action_3" → level 3, "Easy PvE only action"
         for key, label in (("mechanicalSkill", "mechanical skill"), ("mentalLoad", "mental load"),
                            ("riskOfLoss", "risk of loss"), ("gameKnowledge", "game knowledge")):
@@ -462,7 +594,83 @@ class _Extractor:
             weighted = sum((info["difficulty_detail"].get(label) or {}).get("level", 0) * (weights.get(key + "Weight") or 0)
                            for key, label in (("mechanicalSkill", "mechanical skill"), ("mentalLoad", "mental load"),
                                               ("riskOfLoss", "risk of loss"), ("gameKnowledge", "game knowledge")))
-            info["payout_estimate"] = estimate_payout(info["est_minutes"], weighted)
+            # Not for the event resupply hauls (2025 "Strategic Reserve": Yard Rush, Firesale): their
+            # times are placeholders (up to 2,000 min) and nothing confirms the formula there.
+            event_haul = info["difficulty"] == "Event_DifficultyProfile" and info["template"].startswith("HaulCargo")
+            info["payout_estimate"] = None if event_haul else estimate_payout(info["est_minutes"], weighted)
+        return info
+
+
+    def legacy(self, c: dict, generator: str, defaults: dict[str, str], handler: dict) -> dict | None:
+        """an older, "legacy" contract (a generator's legacyContracts). It says little itself;
+        its MissionBrokerEntry has the title, contractor, type, a fixed aUEC reward, rep and where."""
+        broker = self.record(c.get("missionBrokerEntry"), depth=4) or {}
+        if not broker or broker.get("notForRelease"):
+            return None
+        info = self.contract(c, generator, defaults, handler)
+        info["legacy"] = True
+        info["template"] = ""
+        info["type"] = self.mission_type(broker.get("type")) if broker.get("type") else info["type"]
+        info["title"] = _title(_loc(self.mission_loc, broker.get("title")))
+        info["description"] = _clean(_loc(self.mission_loc, broker.get("description")))
+        giver = _clean(_loc(self.loc, broker.get("missionGiver")))
+        if giver and not giver.startswith("@"):
+            info["contractor"] = giver
+        info["illegal"] = not broker.get("lawfulMission", True)
+        info["can_share"] = bool(broker.get("canBeShared"))
+        info["once_only"] = bool(broker.get("onceOnly"))
+        info["max_players"] = broker.get("maxPlayersPerInstance")
+        where = broker.get("locationMissionAvailable")
+        if isinstance(where, str) and not info["star_systems"]:
+            system, place = self.location(where)
+            if system:
+                info["star_systems"] = [system]
+                info["systems"] = [_place(where.split(".", 1)[-1])]
+            if place:
+                info["places"] = [place]
+        for req in _find_all(broker.get("reputationRequirements") or {}, "SReputationMissionGiverRequirementParams"):
+            if req.get("comparison") in ("EqualTo", "GreaterThanOrEqualTo", "GreaterThan") and req.get("standing"):
+                info["rank"] = info["rank"] or self.standing(req["standing"])
+                if info["rank_index"] is None:
+                    info["rank_index"], info["rank_ladder"] = self.rank_index(req["standing"])
+                break
+        success = (broker.get("missionResultReputationRewards") or [{}])[0]
+        for amount in _find_all(success, "SReputationAmountParams"):
+            value = (self.record(amount.get("reward"), depth=1) or {}).get("reputationAmount")
+            if not info["contractor"]:
+                faction = self.record(amount.get("factionReputation"), depth=1) or {}
+                info["contractor"] = _clean(_loc(self.loc, faction.get("displayName")))
+            if isinstance(value, (int, float)) and value > 0:
+                info["rep"] = (info["rep"] or 0) + int(value)
+        reward = broker.get("missionReward") or {}
+        if isinstance(reward.get("reward"), (int, float)) and reward["reward"] > 0:
+            currency = {"UEC": "aUEC", "MER": "merits"}.get(reward.get("currencyType"), reward.get("currencyType"))
+            info["payout"] = {"amount": int(reward["reward"]), "currency": currency}
+        info["partial_payout"] = bool(broker.get("partialRewardPayout"))
+        info["partial_bands"] = self.partial_bands(broker.get("partialRewardPayout"))
+        info["cargo"] = info["cargo"] or self.cargo(broker)
+        if not info["star_systems"] and broker.get("localityAvailable"):
+            systems, places = self.locality(broker["localityAvailable"])
+            info["star_systems"], info["places"] = sorted(systems), places
+        if not info["combat"]:
+            spawns = self.spawn_properties(broker)
+            info["combat"], info["enemies"] = self.combat(spawns), self.enemies(spawns)
+        info["rules"] = self.rules(broker)
+        info["buy_in"] = broker.get("missionBuyInAmount") if (broker.get("missionBuyInAmount") or 0) > 0 else None
+        # Tokens the entry fixes to one text ("[Cargo Grade Token]" → "Small").
+        fixed = {"[Contractor]": info["contractor"], "[Reputation Rank]": info["rank"]}
+        for prop in broker.get("properties") or []:
+            if not isinstance(prop, dict) or not prop.get("extendedTextToken"):
+                continue
+            options = [o for o in (prop.get("value") or {}).get("options") or [] if isinstance(o, dict)]
+            texts = {_clean(_loc(self.mission_loc, o.get("textId"))) for o in options}
+            if len(texts) == 1 and (text := texts.pop()) and not text.startswith("@"):
+                fixed.setdefault(f"[{_token(prop['extendedTextToken'])}]", text)
+        for token, value in fixed.items():
+            if value:
+                for key in ("title", "description"):
+                    info[key] = info[key].replace(token, value)
+        info["title"] = re.sub(r"\s+", " ", info["title"]).strip()
         return info
 
 
@@ -496,7 +704,7 @@ def build(game, progress) -> dict:
     caches it per patch."""
     dc = game.dc
     packed, installed = game.loc, game.installed_loc
-    ex = _Extractor(dc, {**packed, **installed})
+    ex = _Extractor(dc, {**packed, **installed}, {**installed, **packed} if packed else None)
 
     contracts: dict[str, dict] = {}
     by_name: dict[str, str] = {}
@@ -504,8 +712,11 @@ def build(game, progress) -> dict:
         gen_rec = dc.record(rec_name) or {}
         generator = rec_name.split(".", 1)[1]
         for gen in gen_rec.get("generators") or []:
-            defaults = _string_params(gen.get("contractParams") or {}) if isinstance(gen, dict) else {}
-            stack = list(gen.get("contracts") or []) if isinstance(gen, dict) else []
+            # (contractParams are the overrides themselves, not a wrapper of them)
+            defaults = _string_params({"paramOverrides": gen.get("contractParams") or {}}) if isinstance(gen, dict) else {}
+            # introContracts: a career's first mission (it unlocks the rest).
+            stack = list(gen.get("contracts") or []) + list(gen.get("introContracts") or []) \
+                if isinstance(gen, dict) else []
             while stack:
                 c = stack.pop()
                 if not isinstance(c, dict):
@@ -519,8 +730,54 @@ def build(game, progress) -> dict:
                 info["id"] = guid
                 contracts[guid] = info
                 by_name.setdefault(debug, guid)
+            # the older contracts (MissionBrokerEntry based: fixed pay, mostly hauling).
+            for c in (gen.get("legacyContracts") or []) if isinstance(gen, dict) else []:
+                cid, debug = (c.get("id"), c.get("debugName")) if isinstance(c, dict) else (None, None)
+                if not isinstance(cid, str) or len(cid) != 32 or not debug or c.get("notForRelease"):
+                    continue
+                info = ex.legacy(c, generator, defaults, gen)
+                if info is None:
+                    continue
+                guid = _guid(cid)
+                info["id"] = guid
+                contracts[guid] = info
+                by_name.setdefault(debug, guid)
+    # a legacy contract that names no place is offered where its generator's others are.
+    by_generator: dict[str, set[str]] = {}
+    for info in contracts.values():
+        if info.get("legacy") and info["star_systems"]:
+            by_generator.setdefault(info["generator"], set()).update(info["star_systems"])
+    for info in contracts.values():
+        if info.get("legacy") and not info["star_systems"] and len(by_generator.get(info["generator"], ())) == 1:
+            info["star_systems"] = sorted(by_generator[info["generator"]])
+    _link_chains(contracts)
     return {"format": FORMAT, "contracts": contracts, "by_name": by_name,
             "blueprint_categories": _blueprint_categories(dc, ex, (packed, installed))}
+
+
+def _link_chains(contracts: dict[str, dict]) -> None:
+    """A chained contract needs earlier ones done: those whose success gives a tag it requires, each
+    success adding the tag's count (needs_completed is the total). Tags such as "Intro" are shared
+    by many careers, so the givers from its own generator win, then those of its faction."""
+    givers: dict[str, dict[str, int]] = {}
+    for guid, c in contracts.items():
+        for tag, count in c.get("grants_tags") or []:
+            givers.setdefault(tag, {})[guid] = count
+    for guid, c in contracts.items():
+        found: dict[str, int] = {}
+        for tag in c.get("needs_tags") or []:
+            for g, count in givers.get(tag, {}).items():
+                if g != guid:
+                    found[g] = max(found.get(g, 0), count)
+        for same in ("generator", "faction"):
+            narrowed = {g: n for g, n in found.items() if c.get(same) and contracts[g].get(same) == c.get(same)}
+            if narrowed:
+                found = narrowed
+                break
+        c["needs"] = [{"id": g, "count": n} for g, n in sorted(found.items())]
+    for c in contracts.values():
+        c.pop("needs_tags", None)
+        c.pop("grants_tags", None)
 
 
 # The RSI Launcher logs e.g. "Delta update completed (SC LIVE 4.10.3-live.13165946)" and

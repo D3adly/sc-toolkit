@@ -1,10 +1,11 @@
-"""Mission Database: every mission (contract) in the game files, searchable by
-name, contractor or the blueprints it rewards, with the website's filters
-and sorts (sc-toolbox.com/missions). Cards in a grid; clicking one opens its
-details in a pane on the right.
+"""Mission Database: every mission (contract) in the game files, the website's
+design (sc-toolbox.com/missions): kind tiles, a filter bar with dropdown menus
+(Contractor & rank, System, Rewards, More), cards or a table. A mission's details are a page of their own with a Back
+button, like the other tools' detail pages.
 
-Launcher extra: "Blueprints you don't have" works without signing in — the
-blueprints you received come from your own Game.logs (LIVE).
+Launcher extra: "Blueprints you don't have" works without signing in: the
+blueprints you received come from your own Game.logs (LIVE), plus the online
+collection when Sync is on.
 
 Data: app.contracts via app.datahub (built once per game version).
 """
@@ -15,28 +16,41 @@ import html
 import re
 import threading
 import traceback
+from math import ceil
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QIntValidator, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
     QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from app.channel import PERSISTENT_CHANNELS
-from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, osutil, outlinks, settings
+from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, settings
+from app.theme import PALETTE, hue as hue_colour
 from app.ui import kit
-from app.ui.kit import Badge, label
+from app.ui.kit import label
 from app.ui.widgets import Elided
 
 WEB_URL = "https://sc-toolbox.com/missions"
 PAGE = 60                      # cards shown before "Show more"
 CARD_MIN_WIDTH = 300
-CARD_HEIGHT = 168
-DETAIL_WIDTH = 400
+CARD_HEIGHT = 150
+MENU_COLUMN = 250              # a dropdown's column width; long lists flow into more columns
+MENU_ROWS = 14                 # rows per column before a list flows into the next one
 BLUEPRINT_CHANNELS = PERSISTENT_CHANNELS   # LIVE and HOTFIX share one universe
 STAR_SYSTEMS = ("Stanton", "Pyro", "Nyx")      # "systems" in the data also holds some places
 
@@ -50,29 +64,59 @@ EVENTS = {
     "handler:RoX": "Reign of Xenothreat",
 }
 
+# The tiles: kinds of mission (mission_hue), in this order; anything else is "Other".
+KINDS = [("combat", "Combat"), ("hauling", "Hauling"), ("industry", "Mining & salvage"),
+         ("search", "Investigation"), ("trade", "Collecting"), ("racing", "Racing"), ("other", "Other")]
+
+# The website's MissionKindIcon (24×24, stroked).
+KIND_SVG = {
+    "all": '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
+           '<rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    "combat": '<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>',
+    "hauling": '<path d="M3 7.5l9-4.5 9 4.5-9 4.5z"/><path d="M3 7.5v9l9 4.5 9-4.5v-9M12 12v9"/>',
+    "industry": '<path d="M3 20l6-13 4 7 2-3 6 9z"/>',
+    "search": '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
+    "racing": '<path d="M5 21V4M5 4h13l-3 4 3 4H5"/>',
+    "trade": '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+    "other": '<path d="M12 3l2.6 5.6 6 .7-4.5 4 1.3 6-5.4-3.1-5.4 3.1 1.3-6-4.5-4 6-.7z"/>',
+}
+
 SORTS = [
     ("Name", "title"),
-    ("Most aUEC", "pay"),
-    ("Most rep", "rep"),
-    ("Most blueprints", "blueprints"),
+    ("aUEC", "pay"),
+    ("Rep", "rep"),
+    ("Blueprints", "blueprints"),
     ("Blueprints you don't have", "missing"),
+    ("Rank", "rank"),
     ("Quickest", "time"),
     ("Easiest", "difficulty"),
     ("Contractor", "contractor"),
 ]
+SORT_DESC = {"pay", "rep", "blueprints", "missing"}
 
-# Toggles under "More filters": (key, label, test)
-TOGGLES = [
-    ("bp", "Rewards blueprints", lambda m: bool(m["bp_items"])),
-    ("missing", "Blueprints you don't have", lambda m: m["missing"] > 0),
-    ("pay", "Fixed pay", lambda m: m["payout"] is not None),
-    ("items", "Item rewards", lambda m: bool(m["items"])),
-    ("ship", "Ship combat", lambda m: "ship" in m["combat"]),
-    ("fps", "On-foot combat", lambda m: "fps" in m["combat"]),
-    ("cargo", "Carries cargo", lambda m: m["scu"] > 0),
-    ("repeat", "Repeatable", lambda m: not m["once_only"]),
-    ("solo", "Not part of a chain", lambda m: not m["chain"]),
+# The table's columns: (heading, sort key or None)
+COLUMNS = [("Mission", "title"), ("Contractor", "contractor"), ("Type", None), ("Rank", "rank"),
+           ("aUEC", "pay"), ("Rep", "rep"), ("Blueprints", "blueprints")]
+NUMERIC = {"pay", "rep", "blueprints"}
+
+DIFFICULTIES = [("Any difficulty", 7)] + [(f"Difficulty up to {n}", n) for n in range(2, 7)]
+
+# Yes / no / either filters: (key, label, test, menu group)
+TRIS = [
+    ("missing", "Blueprints you don't have", lambda m: m["missing"] > 0, "pays"),
+    ("bp", "Blueprints", lambda m: bool(m["bp_items"]), "pays"),
+    ("fixed", "Fixed pay", lambda m: m["payout"] is not None, "pays"),
+    ("items", "Items (scrip, ships…)", lambda m: bool(m["items"]), "pays"),
+    ("illegal", "Illegal", lambda m: m["illegal"], "taking"),
+    ("once", "Once only", lambda m: m["once_only"], "taking"),
+    ("chain", "Part of a chain", lambda m: m["chain"] > 0, "taking"),
+    ("crimestat", "Needs CrimeStat", lambda m: m["crimestat"], "taking"),
+    ("ship", "Ship combat", lambda m: "ship" in m["combat"], "work"),
+    ("fps", "On-foot combat", lambda m: "fps" in m["combat"], "work"),
+    ("cargo", "Cargo", lambda m: m["scu"] > 0, "work"),
 ]
+TRI_TEST = {key: test for key, _l, test, _g in TRIS}
+TRI_LABEL = {key: text for key, text, _t, _g in TRIS}
 
 
 def mission_hue(kind: str) -> str | None:
@@ -90,11 +134,61 @@ def mission_hue(kind: str) -> str | None:
     return None
 
 
+def kind_of(mission_type: str) -> str:
+    hue = mission_hue(mission_type)
+    return hue if hue and hue != "event" else "other"
+
+
+def kind_colour(kind: str) -> str:
+    return PALETTE["text_secondary"] if kind in ("all", "other") else hue_colour(kind)
+
+
+_icons: dict[tuple[str, str, int], QPixmap] = {}
+
+
+def kind_icon(kind: str, colour: str | None = None, size: int = 20) -> QPixmap:
+    colour = colour or kind_colour(kind)
+    key = (kind, colour, size)
+    if key not in _icons:
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+               f'stroke="{colour}" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">'
+               f'{KIND_SVG.get(kind, KIND_SVG["other"])}</svg>')
+        pm = QPixmap(size * 2, size * 2)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        QSvgRenderer(QByteArray(svg.encode())).render(p)
+        p.end()
+        pm.setDevicePixelRatio(2)
+        _icons[key] = pm
+    return _icons[key]
+
+
+def money(n) -> str:
+    return f"{n:,}"
+
+
+def signed_auec(n: int) -> str:
+    """"−1,000" for a buy-in."""
+    return f"−{-n:,}" if n < 0 else f"{n:,}"
+
+
 def _minutes(value) -> str:
     if not value:
         return "—"
     value = round(value)
     return f"{value // 60} h {value % 60:02d} min" if value >= 60 else f"{value} min"
+
+
+def _duration(minutes: float) -> str:
+    if minutes >= 120:
+        hours = minutes / 60
+        return f"{hours:.0f} h" if not minutes % 60 else f"{hours:.1f} h"
+    return f"{minutes:g} min"
+
+
+def _scu(low, high) -> str:
+    low, high = low or 0, high or 0
+    return f"{low:g}–{high:g}" if high > low else f"{max(low, high):g}"
 
 
 def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
@@ -103,11 +197,15 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
     levels = [d.get("level") or 0 for d in (c.get("difficulty_detail") or {}).values() if d.get("level")]
     cargo = c.get("cargo") or []
     event = EVENTS.get(f"generator:{c.get('generator')}") or EVENTS.get(f"handler:{c.get('handler')}")
+    paid = c["payout"]["amount"] if (c.get("payout") or {}).get("currency") == "aUEC" else c.get("payout_estimate")
+    have = sum(1 for n in items if contracts_mod.blueprint_key(n) in owned)
     m = {
         "c": c,
+        "id": c.get("id") or "",
         "title": c.get("title") or c.get("debug") or "Untitled",
         "contractor": c.get("contractor") or c.get("faction") or "",
         "type": c.get("type") or "",
+        "kind": kind_of(c.get("type") or ""),
         "systems": c.get("star_systems") or [x for x in c.get("systems") or [] if x in STAR_SYSTEMS],
         "places": c.get("places") or [],
         "faction": c.get("faction") or "",
@@ -118,16 +216,20 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "rank": c.get("rank") or "",
         "minutes": c.get("est_minutes"),
         "payout": c.get("payout"),
-        "pay": (c["payout"]["amount"] if (c.get("payout") or {}).get("currency") == "aUEC" else c.get("payout_estimate")),
+        # aUEC: fixed, else the calculated estimate; a claim that only costs: minus its buy-in.
+        "pay": paid if paid is not None else (-c["buy_in"] if c.get("buy_in") else None),
         "items": c.get("items") or [],
         "combat": c.get("combat") or [],
         "scu": sum(max(x.get("min_scu") or 0, x.get("max_scu") or 0) for x in cargo),
         "once_only": bool(c.get("once_only")),
         "chain": int(c.get("needs_completed") or 0),
+        "crimestat": bool(c.get("crimestat")),
         "event": event,
         "difficulty": round(sum(levels) / len(levels) * 2) / 2 if levels else None,
+        "max_difficulty": max(levels) if levels else None,
         "bp_items": items,
-        "missing": sum(1 for n in items if contracts_mod.blueprint_key(n) not in owned),
+        "owned": have,
+        "missing": len(items) - have,
     }
     resources = [(x.get("resource") or "").replace("[!]", "").strip() for x in cargo]
     m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["type"], *items, *resources]).lower()
@@ -155,7 +257,213 @@ class _OwnedLoader(QObject):
         threading.Thread(target=work, daemon=True).start()
 
 
-# -- a card ---------------------------------------------------------------------------
+# -- dropdown menus -----------------------------------------------------------------------
+
+class _Popup(QFrame):
+    """A dropdown's panel: everything visible at once (lists flow into columns, never scroll)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("MsPopup")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 14)
+        lay.setSpacing(22)
+        lay.setAlignment(Qt.AlignTop)
+
+
+class _MenuButton(QPushButton):
+    """A filter dropdown ("System ▾"); build(popup) fills the panel each time it opens."""
+
+    def __init__(self, text: str, build, parent=None):
+        super().__init__(parent, objectName="MsMenuButton")
+        self.base, self.build = text, build
+        self.setCursor(Qt.PointingHandCursor)
+        self.clicked.connect(self.open)
+        self.set_count(0)
+
+    def set_count(self, n: int) -> None:
+        self.setText(f"{self.base}  ·  {n}   ▾" if n else f"{self.base}   ▾")
+        self.setProperty("set", n > 0)
+        kit.repolish(self)
+
+    def open(self) -> None:
+        pop = _Popup(self.window())
+        self.build(pop.layout())
+        pop.adjustSize()
+        win = self.window()
+        below = self.mapToGlobal(QPoint(0, self.height() + 6))
+        left = win.mapToGlobal(QPoint(0, 0)).x() + 12
+        right = win.mapToGlobal(QPoint(win.width(), 0)).x() - 12
+        x = max(left, min(below.x(), right - pop.width()))
+        pop.move(x, below.y())
+        pop.show()
+
+
+def _group(title: str, *widgets) -> QWidget:
+    """A titled block inside a dropdown."""
+    w = QWidget()
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(4)
+    if title:
+        v.addWidget(kit.caps(title))
+    for x in widgets:
+        if isinstance(x, QWidget):
+            v.addWidget(x)
+        else:
+            v.addLayout(x)
+    v.addStretch(1)
+    return w
+
+
+def _flow(rows: list[QWidget], per_column: int = MENU_ROWS) -> QWidget:
+    """Rows top to bottom, then on into the next column: no scrolling inside a menu."""
+    w = QWidget()
+    g = QGridLayout(w)
+    g.setContentsMargins(0, 0, 0, 0)
+    g.setHorizontalSpacing(10)
+    g.setVerticalSpacing(1)
+    per = max(per_column, ceil(len(rows) / 4)) if rows else 1
+    for i, row in enumerate(rows):
+        row.setFixedWidth(MENU_COLUMN)
+        g.addWidget(row, i % per, i // per)
+    g.setRowStretch(per, 1)
+    return w
+
+
+class _Pick(QPushButton):
+    """A checkbox row: name and how many missions it has."""
+
+    def __init__(self, text: str, count: int | None, on: bool, slot, colour: str | None = None, parent=None):
+        super().__init__(parent, objectName="PickRow")
+        self.setMinimumWidth(MENU_COLUMN - 30)
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setCursor(Qt.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.setSpacing(8)
+        self.box = QLabel("✓" if on else "", objectName="PickBox", alignment=Qt.AlignCenter)
+        self.box.setFixedSize(14, 14)
+        row.addWidget(self.box)
+        if colour:
+            row.addWidget(kit.Dot(colour, 7))
+        self.name = label(text, "PickName")
+        row.addWidget(self.name, stretch=1)
+        if count is not None:
+            row.addWidget(label(f"{count:,}", "PickCount"))
+        for w in self.findChildren(QWidget):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._sync(on)
+        self.toggled.connect(self._sync)
+        self.clicked.connect(lambda: slot(self.isChecked()))
+
+    def _sync(self, on: bool) -> None:
+        self.box.setText("✓" if on else "")
+        for w in (self.box, self.name):
+            w.setProperty("on", on)
+            kit.repolish(w)
+
+
+class _Tri(QPushButton):
+    """A yes / no / either filter: click for "only these", again for "without them", again to drop it."""
+
+    def __init__(self, text: str, state: bool | None, slot, parent=None):
+        super().__init__(parent, objectName="PickRow")
+        self.setMinimumWidth(MENU_COLUMN - 30)
+        self.setCursor(Qt.PointingHandCursor)
+        self.state, self.slot = state, slot
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.setSpacing(8)
+        self.box = QLabel(objectName="PickBox", alignment=Qt.AlignCenter)
+        self.box.setFixedSize(14, 14)
+        row.addWidget(self.box)
+        self.name = label(text, "PickName")
+        row.addWidget(self.name, stretch=1)
+        self.hint = label("", "PickCount")
+        row.addWidget(self.hint)
+        for w in self.findChildren(QWidget):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setToolTip("Click: only these · again: without them · again: either")
+        self.clicked.connect(self._next)
+        self._sync()
+
+    def _next(self) -> None:
+        self.state = {None: True, True: False, False: None}[self.state]
+        self._sync()
+        self.slot(self.state)
+
+    def _sync(self) -> None:
+        self.box.setText({True: "✓", False: "✕", None: ""}[self.state])
+        self.hint.setText({True: "only", False: "without", None: ""}[self.state])
+        self.box.setProperty("on", self.state is True)
+        self.box.setProperty("no", self.state is False)
+        self.name.setProperty("on", self.state is not None)
+        for w in (self.box, self.name):
+            kit.repolish(w)
+
+
+def _number_input(placeholder: str, value: int | None, slot, width: int = 104) -> QLineEdit:
+    edit = QLineEdit(objectName="SearchField")
+    edit.setPlaceholderText(placeholder)
+    edit.setValidator(QIntValidator(0, 10 ** 9, edit))
+    edit.setFixedWidth(width)
+    if value is not None:
+        edit.setText(str(value))
+    edit.textChanged.connect(lambda t: slot(int(t) if t.strip().isdigit() else None))
+    return edit
+
+
+def _pair(*widgets) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    for w in widgets:
+        row.addWidget(w)
+    row.addStretch(1)
+    return row
+
+
+# -- tiles and cards ------------------------------------------------------------------------
+
+class _KindTile(QPushButton):
+    """A kind of mission: icon and name, then how many (and how many pay blueprints you don't have)."""
+
+    def __init__(self, key: str, title: str, count: int, missing: int | None, on: bool, parent=None):
+        super().__init__(parent, objectName="MsKind")
+        colour = kind_colour(key)
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(54)
+        self.setMinimumWidth(96)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet(f"#MsKind:checked {{ border: 1px solid {colour}; }}")
+        if missing:
+            self.setToolTip(f"{count:,} missions · {missing:,} pay blueprints you don't have")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 6, 10, 6)
+        v.setSpacing(1)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        ic = QLabel()
+        ic.setPixmap(kind_icon(key, colour, 16))
+        top.addWidget(ic)
+        top.addWidget(Elided(title, "MsKindTitle"), stretch=1)
+        v.addLayout(top)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(6)
+        bottom.addWidget(label(f"{count:,}", "MsKindCount"))
+        if missing:
+            bottom.addWidget(Elided(f"{missing:,} new", "MsKindMine"), stretch=1)
+        else:
+            bottom.addStretch(1)
+        v.addLayout(bottom)
+        for w in self.findChildren(QWidget):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+
 
 class MissionCard(QFrame):
     clicked = Signal(object)
@@ -168,74 +476,51 @@ class MissionCard(QFrame):
         self.setFixedHeight(CARD_HEIGHT)
         self.setMinimumWidth(CARD_MIN_WIDTH - 20)
         v = QVBoxLayout(self)
-        v.setContentsMargins(14, 11, 14, 11)
-        v.setSpacing(4)
-        v.addWidget(Elided(m["title"], "CardTitle", m["title"]))
-        v.addWidget(Elided(m["contractor"] or "Unlisted contractor", "MutedText"))
-        badges = QHBoxLayout()
-        badges.setSpacing(5)
-        shown = 0
-        for text, variant, hue in self._badges(m):
-            if shown >= 4:
-                break
-            badges.addWidget(Badge(text, variant, hue))
-            shown += 1
-        badges.addStretch(1)
-        v.addLayout(badges)
-        v.addStretch(1)
+        v.setContentsMargins(14, 12, 14, 11)
+        v.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        ic = QLabel()
+        ic.setPixmap(kind_icon(m["kind"], size=18))
+        ic.setFixedWidth(20)
+        head.addWidget(ic, alignment=Qt.AlignTop)
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        names.addWidget(Elided(m["title"], "CardTitle", m["title"]))
+        who = m["contractor"] or "Unlisted contractor"
+        names.addWidget(label(html.escape(who) + (f' <span style="color:{PALETTE["warning"]}">· Illegal</span>'
+                                                   if m["illegal"] else ""), "MsWho", rich=True))
+        head.addLayout(names, stretch=1)
+        v.addLayout(head)
+
         stats = QHBoxLayout()
-        stats.setSpacing(16)
-        for caption, value in self._stats(m):
+        stats.setSpacing(0)
+        pay = m["pay"]
+        if m["bp_items"]:
+            n = len(m["bp_items"])
+            bps = (f'<span style="color:{PALETTE["success"]}">{m["owned"]}</span> / {n}' if owned_known else str(n))
+        else:
+            bps = "—"
+        for caption, value, name in (
+                ("aUEC", signed_auec(pay) if pay is not None else "—",
+                 "MsCost" if (pay or 0) < 0 else ("StatSmall" if pay is not None else "MutedText")),
+                ("Rep", f"+{m['rep']:,}" if m["rep"] else "—", "StatSmall" if m["rep"] else "MutedText"),
+                ("Blueprints", bps, "StatSmall" if m["bp_items"] else "MutedText")):
             col = QVBoxLayout()
-            col.setSpacing(0)
+            col.setSpacing(1)
             col.addWidget(kit.caps(caption))
-            col.addWidget(label(value, "StatSmall"))
-            stats.addLayout(col)
-        stats.addStretch(1)
+            col.addWidget(label(value, name, rich=True))
+            stats.addLayout(col, stretch=1)
         v.addLayout(stats)
         if matched:
-            line = Elided("Blueprint: " + ", ".join(matched), "MatchText")
-        elif m["bp_items"]:
-            n = len(m["bp_items"])
-            text = f"{n} blueprint{'s' if n != 1 else ''}"
-            if owned_known:
-                text += f" · {m['missing']} you don't have" if m["missing"] else " · you have them all"
-            line = label(text, "BestText" if owned_known and m["missing"] else "MutedText")
-        else:
-            line = label("No blueprint reward", "MutedText")
-        v.addWidget(line)
-
-    @staticmethod
-    def _badges(m: dict) -> list[tuple[str, str, str | None]]:
-        out = []
-        if m["type"]:
-            out.append((m["type"], "neutral", mission_hue(m["type"])))
-        for s in m["systems"][:2]:
-            out.append((s, "neutral", s.lower()))
-        if not m["systems"]:
-            out.append(("Anywhere", "neutral", None))
-        if m["event"]:
-            out.append((m["event"], "neutral", "event"))
-        if m["illegal"]:
-            out.append(("Illegal", "warning", None))
-        if "ship" in m["combat"]:
-            out.append(("Ship combat", "neutral", "combat"))
-        if "fps" in m["combat"]:
-            out.append(("On foot", "neutral", "combat"))
-        return out
-
-    @staticmethod
-    def _stats(m: dict) -> list[tuple[str, str]]:
-        out = [("Rep", f"+{m['rep']:,}" if m["rep"] else "—"),
-               ("Rank", m["rank"] or "Any"),
-               ("Time", _minutes(m["minutes"]))]
-        if m["pay"]:
-            out.append(("aUEC", f"{m['pay']:,}"))
-        elif m["payout"]:
-            out.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')}"))
-        elif m["scu"]:
-            out.append(("Cargo", f"{m['scu']:g} SCU"))
-        return out
+            v.addWidget(Elided("Blueprint: " + ", ".join(matched), "MatchText"))
+        v.addStretch(1)
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        foot.addWidget(Elided(m["rank"] or "Any rank", "MutedText"), stretch=1)
+        systems = " · ".join(f'<span style="color:{hue_colour(s)}">{s}</span>' for s in m["systems"][:3])
+        foot.addWidget(label(systems or "Anywhere", "MutedText", rich=True))
+        v.addLayout(foot)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
@@ -243,155 +528,417 @@ class MissionCard(QFrame):
         super().mouseReleaseEvent(event)
 
 
-# -- the detail pane --------------------------------------------------------------------
+# -- the details panel --------------------------------------------------------------------
 
-class _DetailPane(QFrame):
-    closed = Signal()
-    open_mining = Signal(str)
+def _link(text: str, slot, tip: str = "") -> QPushButton:
+    b = QPushButton(text, objectName="MsTextLink")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    if tip:
+        b.setToolTip(tip)
+    b.clicked.connect(slot)
+    return b
 
-    def __init__(self, parent=None):
-        super().__init__(parent, objectName="Panel")
-        self.setFixedWidth(DETAIL_WIDTH)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        head = QHBoxLayout()
-        head.setContentsMargins(16, 10, 8, 0)
-        head.addWidget(kit.caps("Mission"))
-        head.addStretch(1)
-        close = QPushButton("✕", objectName="NoticeClose")
-        close.setCursor(Qt.PointingHandCursor)
-        close.setFixedSize(24, 24)
-        close.setToolTip("Close")
-        close.clicked.connect(self.closed.emit)
-        head.addWidget(close)
-        outer.addLayout(head)
-        self.scroll = kit.scroll_area()
-        outer.addWidget(self.scroll, stretch=1)
 
-    def show_mission(self, m: dict, owned: set[str] | None) -> None:
+class _Facts(QGridLayout):
+    """Key / value rows (the website's <dl>)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setHorizontalSpacing(14)
+        self.setVerticalSpacing(7)
+        self.setColumnMinimumWidth(0, 120)
+        self.setColumnStretch(1, 1)
+
+    def add(self, key: str, value) -> None:
+        row = self.rowCount()
+        self.addWidget(label(key, "MutedText"), row, 0, Qt.AlignTop)
+        if isinstance(value, str):
+            value = label(html.escape(value).replace("\n", "<br>"), "BodyText", wrap=True, rich=True)
+        if not isinstance(value, QWidget):
+            value = _box(value)
+        value.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.addWidget(value, row, 1)
+
+
+def _lines(*widgets) -> QWidget:
+    box = QWidget()
+    v = QVBoxLayout(box)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(3)
+    for w in widgets:
+        if isinstance(w, QLabel):
+            v.addWidget(w)
+        elif isinstance(w, QWidget):
+            v.addWidget(w, alignment=Qt.AlignLeft)
+        else:
+            v.addLayout(w)
+    return box
+
+
+def _box(layout) -> QWidget:
+    box = QWidget()
+    layout.setContentsMargins(0, 0, 0, 0)
+    box.setLayout(layout)
+    return box
+
+
+_TOKEN_RE = re.compile(r"(\[[^\]\n]{1,40}\])")
+
+
+def _with_tokens(text: str) -> str:
+    """Rich text with the game's [Placeholders] marked."""
+    parts = []
+    for part in _TOKEN_RE.split(text):
+        if _TOKEN_RE.fullmatch(part):
+            parts.append(f'<span style="color:{PALETTE["info"]}">{html.escape(part)}</span>')
+        else:
+            parts.append(html.escape(part))
+    return "".join(parts).replace("\n", "<br>")
+
+
+class _DetailPage(QWidget):
+    """One mission in full: the website's slide-out (MissionDetailDialog)."""
+
+    def __init__(self, m: dict, view: "MissionsView", all_needs: bool = False, brief_open: bool = False):
+        super().__init__()
+        self.m, self.view = m, view
         c = m["c"]
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setContentsMargins(16, 4, 14, 16)
-        v.setSpacing(8)
-        v.addWidget(label(m["title"], "DetailTitle", wrap=True))
-        v.addWidget(label(m["contractor"] or "Unlisted contractor", "BodyText"))
-        badges = QHBoxLayout()
-        badges.setSpacing(5)
-        for text, variant, hue in MissionCard._badges(m)[:5]:
-            badges.addWidget(Badge(text, variant, hue))
-        badges.addStretch(1)
-        v.addLayout(badges)
-        if c.get("description"):
-            desc = label(html.escape(c["description"][:1600]).replace("\n", "<br>"), "BodyText", wrap=True, rich=True)
-            v.addWidget(desc)
+        v = QVBoxLayout(self)
+        self.setMaximumWidth(940)
+        v.setContentsMargins(4, 0, 18, 22)
+        v.setSpacing(10)
 
-        facts = []
-        where = list(dict.fromkeys(m["systems"] + m["places"])) or list(
-            dict.fromkeys((c.get("systems") or []) + (c.get("locations") or [])))
-        facts.append(("Where", ", ".join(where) or "Anywhere"))
-        if c.get("rank") or c.get("max_rank"):
-            step = f" (step {m['rank_index']} of {c.get('rank_ladder') or 'the ladder'})" if m["rank_index"] else ""
-            facts.append(("Rank", (c.get("rank") or "Any") + (f" – {c['max_rank']}" if c.get("max_rank") else "") + step))
-        if m["rep"]:
-            facts.append(("Reputation", f"+{m['rep']:,}"))
+        # head
+        offered = (f"{m['contractor']} ({m['faction']})" if m["faction"] and m["faction"] != m["contractor"]
+                   else m["contractor"] or m["faction"] or "—")
+        eyebrow = html.escape(f"{m['type'] or 'Mission'} · {offered}".upper())
+        if m["illegal"]:
+            eyebrow += f' <span style="color:{PALETTE["warning"]}">· ILLEGAL</span>'
+        v.addWidget(label(eyebrow, "MsEyebrow", wrap=True, rich=True))
+        v.addWidget(label(_with_tokens(m["title"]), "DetailTitle", wrap=True, rich=True))
+        regions = [re.sub(r"^Region([A-Z])$", r"Region \1", s) for s in c.get("systems") or []
+                   if re.fullmatch(r"Region[A-Z]", s)]
+        where = (", ".join(m["systems"]) or "Any system") + (f", {', '.join(regions)}" if regions else "")
+        if m["places"]:
+            where += f" · around {', '.join(m['places'])}"
+        v.addWidget(label(where, "BodyText", wrap=True))
+        flags = [f"{m['event']} event" if m["event"] else "", "Once only" if m["once_only"] else "",
+                 "Part of a chain" if m["chain"] else "", "Older mission" if c.get("legacy") else ""]
+        if any(flags):
+            v.addWidget(label(" · ".join(f for f in flags if f), "MsFlags"))
+
+        # KPIs
+        kpis = QHBoxLayout()
+        kpis.setSpacing(8)
+        pay = m["pay"]
         if m["payout"]:
-            facts.append(("Pay", f"{m['payout']['amount']:,} {m['payout'].get('currency', 'aUEC')} (fixed)"))
+            pay_kind = ("fixed" if m["payout"].get("currency") == "aUEC"
+                        else f"{money(m['payout']['amount'])} {m['payout'].get('currency')}")
         elif c.get("payout_estimate"):
-            facts.append(("Pay", f"{c['payout_estimate']:,} aUEC (the game's calculation from time and difficulty)"))
-        elif c.get("calculated_payout"):
-            facts.append(("Pay", "Worked out by the server when offered"))
-        for item in m["items"]:
-            facts.append(("Item reward", f"{item.get('amount', 1)} × {item.get('name', '')}"))
-        for cg in c.get("cargo") or []:
-            low, high = cg.get("min_scu") or 0, cg.get("max_scu") or 0
-            amount = f"{low:g} SCU" if not high or high == low else f"{low:g}–{high:g} SCU"
-            facts.append(("Cargo", f"{cg.get('resource', '').replace('[!]', '').strip()} · {amount}"))
-        if c.get("salvage_percent"):
-            facts.append(("Salvage", f"{c['salvage_percent']}% of the hull"))
-        times = []
-        if m["minutes"]:
-            times.append(f"~{_minutes(m['minutes'])}")
-        if c.get("deadline_minutes"):
-            times.append(f"{_minutes(c['deadline_minutes'])} limit")
-        if times:
-            facts.append(("Time", " · ".join(times)))
-        if (c.get("max_players") or 0) > 1:
-            facts.append(("Players", f"up to {c['max_players']}"))
+            pay_kind = "the game’s calculation"
+        else:
+            pay_kind = "buy-in: you pay to take it" if c.get("buy_in") else "set when offered"
+        ladder = c.get("rank_ladder") if c.get("rank_ladder") not in (None, "", "Standing") else ""
+        deadline = c.get("deadline_minutes")
+        for caption, value, sub, state in (
+                ("aUEC", signed_auec(pay) if pay is not None else "—", pay_kind,
+                 "cost" if (pay or 0) < 0 else ("muted" if pay is None else "")),
+                ("Rep", f"+{m['rep']:,}" if m["rep"] else "—", m["contractor"] or m["faction"],
+                 "" if m["rep"] else "muted"),
+                ("Rank", m["rank"] or "Anyone", f"up to {c['max_rank']}" if c.get("max_rank") else ladder, "text"),
+                ("Time", f"{round(m['minutes'])} min" if m["minutes"] else "—",
+                 f"{deadline:,.0f} min limit" if deadline else "the game’s estimate",
+                 "" if m["minutes"] else "muted")):
+            box = QFrame(objectName="MsKpi")
+            bv = QVBoxLayout(box)
+            bv.setContentsMargins(12, 9, 12, 10)
+            bv.setSpacing(2)
+            bv.addWidget(kit.caps(caption))
+            val = label(value, "MsKpiValue")
+            val.setProperty("state", state)
+            bv.addWidget(val)
+            bv.addWidget(label(sub, "MutedText", wrap=True))
+            bv.addStretch(1)
+            kpis.addWidget(box, stretch=1)
+        v.addLayout(kpis)
+
+        self._blueprints(v)
+        self._pay(v, pay)
+        self._taking(v, offered, where, all_needs)
+        self._work(v)
+        if c.get("description"):
+            self._section(v, "Briefing")
+            text = c["description"]
+            short = text if brief_open or len(text) <= 420 else text[:400].rsplit(" ", 1)[0] + "…"
+            v.addWidget(label(_with_tokens(short), "BodyText", wrap=True, rich=True))
+            if short != text:
+                v.addWidget(_link("Read all", lambda: view._show_detail(m, all_needs=all_needs, brief_open=True,
+                                                                        push=False)), alignment=Qt.AlignLeft)
+            if _TOKEN_RE.search(text):
+                v.addWidget(label(f'Words in <span style="color:{PALETTE["info"]}">[brackets]</span> are filled '
+                                  "in by the game when it offers the mission.", "MutedText", wrap=True, rich=True))
+        v.addStretch(1)
+
+    @staticmethod
+    def _section(v: QVBoxLayout, title: str, sub: str = "") -> None:
+        v.addSpacing(6)
+        line = QFrame(objectName="Divider")
+        line.setFrameShape(QFrame.HLine)
+        v.addWidget(line)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(kit.caps(title))
+        if sub:
+            head.addWidget(label(sub, "MutedText"))
+        head.addStretch(1)
+        v.addLayout(head)
+
+    def _blueprints(self, v: QVBoxLayout) -> None:
+        pools = [p for p in self.m["c"].get("blueprints") or [] if p.get("items")]
+        if not pools:
+            return
+        owned = self.view.owned
+        total = sum(len(p["items"]) for p in pools)
+        have = sum(1 for p in pools for n in p["items"]
+                   if owned is not None and contracts_mod.blueprint_key(n) in owned)
+        sub = f"{len(pools)} {'pool' if len(pools) == 1 else 'pools'} · one roll each"
+        if owned is not None:
+            sub += f" · {have} of {total} you have"
+        self._section(v, "Blueprints", sub)
+        for i, pool in enumerate(pools, 1):
+            chance = pool.get("chance")
+            n = len(pool["items"])
+            head = QHBoxLayout()
+            head.setSpacing(8)
+            head.addWidget(label(f"Pool {i}", "StrongText"))
+            head.addWidget(label(f"pays one of these {n}" if chance is None
+                                 else f"{chance:.0%} chance to pay one of these {n}", "MutedText"))
+            head.addStretch(1)
+            v.addLayout(head)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(16)
+            grid.setVerticalSpacing(3)
+            per = ceil(n / 2) if n > 6 else n
+            for j, name in enumerate(sorted(pool["items"], key=str.lower)):
+                got = owned is not None and contracts_mod.blueprint_key(name) in owned
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                box = QLabel("✓" if got else "", objectName="PickBox", alignment=Qt.AlignCenter)
+                box.setFixedSize(14, 14)
+                box.setProperty("on", got)
+                row.addWidget(box)
+                row.addWidget(label(name, "BodyText" if not got else "StrongText", wrap=True), stretch=1)
+                grid.addLayout(row, j % per, j // per)
+            v.addLayout(grid)
+        if owned is not None:
+            v.addWidget(label("✓ = you have it: from your game logs, plus your online collection when Sync is on.",
+                              "MutedText", wrap=True))
+
+    def _variants(self) -> list[dict]:
+        """The same mission at other ranks (same title, contractor, type and systems)."""
+        m = self.m
+        same = [x for x in self.view.missions
+                if x is not m and x["title"] == m["title"] and x["contractor"] == m["contractor"]
+                and x["type"] == m["type"] and x["systems"] == m["systems"]]
+        if not same:
+            return []
+        seen, out = set(), []
+        for x in sorted([m] + same, key=lambda x: (x["rank_index"] if x["rank_index"] is not None else -1,
+                                                    x["pay"] or 0)):
+            key = (x["rank"], x["pay"], x["rep"])
+            if key in seen:
+                continue
+            seen.add(key)
+            if x is not m:
+                out.append(x)
+        return out
+
+    def _pay(self, v: QVBoxLayout, pay) -> None:
+        c, m = self.m["c"], self.m
+        self._section(v, "Pay")
+        f = _Facts()
+        if m["payout"]:
+            f.add("aUEC", f"{money(m['payout']['amount'])} {m['payout'].get('currency', 'aUEC')}, fixed")
+        elif c.get("payout_estimate"):
+            f.add("aUEC", f"{money(c['payout_estimate'])}: the game’s calculation from the mission’s time and "
+                          "difficulty. The offer can differ by a step of 250, or more for big cargo hauls.")
+        elif c.get("buy_in"):
+            f.add("aUEC", f"None: you pay {money(c['buy_in'])} aUEC for the claim and keep what you salvage")
+        else:
+            f.add("aUEC", "Set by the game when it offers the mission")
+        variants = self._variants()
+        if variants:
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(16)
+            grid.setVerticalSpacing(3)
+            for r, x in enumerate(variants):
+                grid.addWidget(_link(x["rank"] or "Any rank", lambda _c=False, x=x: self.view._show_detail(x)), r, 0)
+                grid.addWidget(label(f"{signed_auec(x['pay'])} aUEC" if x["pay"] is not None else "—",
+                                     "BodyText"), r, 1, Qt.AlignRight)
+                grid.addWidget(label(f"+{x['rep']:,} rep" if x["rep"] else "", "MutedText"), r, 2)
+                grid.addWidget(label(f"{round(x['minutes'])} min" if x["minutes"] else "", "MutedText"), r, 3)
+            grid.setColumnStretch(4, 1)
+            f.add("At other ranks", _box(grid))
+        bands = c.get("partial_bands") or []
+        if bands:
+            rows = [label(f"{b['min']}–{b['max']} % done pays {round(b['multiplier'] * 100)} %", "BodyText")
+                    for b in bands if b.get("multiplier")]
+            if any(not b.get("multiplier") for b in bands):
+                rows.append(label("Less pays nothing", "MutedText"))
+            f.add("Partly done", _lines(*rows))
+        elif c.get("partial_payout"):
+            f.add("Partly done", "Pays part of the reward")
+        if c.get("buy_in") and pay is not None and pay > 0:
+            f.add("Buy-in", f"{money(c['buy_in'])} aUEC to take it")
+        if m["items"]:
+            f.add("Items", ", ".join(f"{i.get('amount', 1)} × {i.get('name', '')}" for i in m["items"]))
+        f.add("Reputation", f"+{m['rep']:,} with {m['contractor'] or m['faction']}" if m["rep"] else "None")
+        v.addLayout(f)
+
+    def _taking(self, v: QVBoxLayout, offered: str, where: str, all_needs: bool) -> None:
+        c, m = self.m["c"], self.m
+        self._section(v, "Taking it")
+        f = _Facts()
+        f.add("Offered by", offered)
+        f.add("Where", where)
+        if m["rank"]:
+            rank = m["rank"] + (f" to {c['max_rank']}" if c.get("max_rank") else "")
+            if m["rank_index"] is not None:
+                rank += f" · step {m['rank_index'] + 1} of the ladder"
+            if c.get("rank_ladder") not in (None, "", "Standing"):
+                rank += f" ({c['rank_ladder']})"
+        else:
+            rank = "Anyone"
+        f.add("Rank", rank)
         if m["chain"]:
-            facts.append(("Chain", f"Needs {m['chain']} earlier mission{'s' if m['chain'] != 1 else ''} completed"))
+            needs = [(self.view.by_id.get(n["id"]), n.get("count") or 1) for n in c.get("needs") or []]
+            needs = [(x, n) for x, n in needs if x]
+            counts = any(n != 1 for _x, n in needs)
+            if not needs:
+                text = f"{m['chain']} earlier {'mission' if m['chain'] == 1 else 'missions'} done"
+            elif counts:
+                text = f"{m['chain']} points from completing these:"
+            elif m["chain"] == 1:
+                text = "Done first:" if len(needs) == 1 else "One of these done first:"
+            else:
+                text = f"{m['chain']} completions of these:"
+            rows: list = [label(text, "BodyText")]
+            shown = needs if all_needs else needs[:6]
+            for x, n in shown:
+                line = QHBoxLayout()
+                line.setSpacing(6)
+                line.addWidget(_link(x["title"], lambda _c=False, x=x: self.view._show_detail(x)))
+                extra = " · ".join(p for p in (x["rank"], f"counts {n}" if counts else "") if p)
+                if extra:
+                    line.addWidget(label(f"· {extra}", "MutedText"))
+                line.addStretch(1)
+                rows.append(line)
+            if len(needs) > len(shown):
+                rows.append(_link(f"Show all {len(needs)}", lambda: self.view._show_detail(
+                    m, all_needs=True, push=False)))
+            f.add("Needs", _lines(*rows))
+        if c.get("crimestat"):
+            f.add("CrimeStat", "–".join(f"{x:g}" for x in c["crimestat"]))
+        rules = c.get("rules") or {}
         if m["once_only"]:
-            facts.append(("Repeat", "Once only"))
-        if m["added"]:
-            facts.append(("Added in", m["added"]))
+            f.add("Repeat", "Once only")
+        else:
+            f.add("Repeat", "Repeatable" + (f", then a {_duration(rules['cooldown'])} wait" if rules.get("cooldown")
+                                            else ""))
+        if rules:
+            abandon = ("Abandoned: you can take it again" + (f" after {_duration(rules['abandon_cooldown'])}"
+                                                            if rules.get("abandon_cooldown") else "")
+                       if rules.get("reaccept_abandoned") else "Abandoned: it’s gone")
+            failed = "failed: you can take it again" if rules.get("reaccept_failed") else "failed: it’s gone"
+            f.add("If you drop it", f"{abandon}; {failed}.")
+        players = "Can be shared with your party" if c.get("can_share") else "Solo, can’t be shared"
+        if (c.get("max_players") or 0) > 1:
+            players += f" · up to {c['max_players']}"
+        f.add("Players", players)
+        f.add("In the game since", m["added"] or "—")
+        v.addLayout(f)
+
+    def _work(self, v: QVBoxLayout) -> None:
+        c, m = self.m["c"], self.m
+        self._section(v, "The work")
+        f = _Facts()
+        stages: dict[str, list[str]] = {}
+        for e in c.get("enemies") or []:
+            part = (f"{e['count']} × " if e.get("count") else "") + (e.get("name") or "")
+            part += " (ships)" if e.get("kind") == "ship" else ""
+            part += " (target)" if e.get("target") else ""
+            stages.setdefault(e.get("stage") or "", []).append(part)
+        if stages:
+            f.add("Enemies", _lines(*[label((f"<b>{html.escape(s)}:</b> " if s else "")
+                                            + html.escape(", ".join(parts)), "BodyText", wrap=True, rich=True)
+                                      for s, parts in stages.items()]))
+        elif m["combat"]:
+            f.add("Combat", ", ".join("Ship combat" if x == "ship" else "On foot" for x in m["combat"]))
+        cargo = c.get("cargo") or []
+        if cargo:
+            rows: list = []
+            for cg in cargo:
+                res = (cg.get("resource") or "").replace("[!]", "").strip()
+                rows.append(label(f"{res}: {_scu(cg.get('min_scu'), cg.get('max_scu'))} SCU", "BodyText"))
+            first = next(((cg.get("resource") or "").replace("[!]", "").strip() for cg in cargo
+                          if cg.get("resource")), "")
+            if first:
+                rows.append(_link(f"Find {first} in the Mining Finder →",
+                                  lambda _c=False, r=first: self.view.open_tool.emit("mining", r)))
+            f.add("Cargo", _lines(*rows))
+        if c.get("salvage_percent"):
+            f.add("Salvage", f"{c['salvage_percent']}% of the hull to strip")
+        steps = c.get("stages") or []
+        if steps:
+            f.add("Steps", _lines(*[label(f"{i}. {s.get('name', '')}", "BodyText", wrap=True)
+                                    for i, s in enumerate(steps, 1)]))
+        if f.rowCount():
+            v.addLayout(f)
         detail = c.get("difficulty_detail") or {}
         if detail:
-            facts.append(("Difficulty", " · ".join(f"{k} {d['level']}/7" for k, d in detail.items())))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(4)
-        grid.setColumnStretch(1, 1)
-        for i, (k, val) in enumerate(facts):
-            grid.addWidget(label(k, "MutedText"), i, 0, Qt.AlignTop)
-            grid.addWidget(label(val, "BodyText", wrap=True), i, 1)
-        v.addWidget(kit.caps("Details"))
-        v.addLayout(grid)
-
-        pools = c.get("blueprints") or []
-        if pools:
-            have = sum(1 for n in m["bp_items"] if owned is not None and contracts_mod.blueprint_key(n) in owned)
-            chance = max((p.get("chance") or 0) for p in pools)
-            title = f"Possible blueprints · {len(m['bp_items'])}"
-            if owned is not None:
-                title += f" · {have} you have"
-            v.addSpacing(4)
-            v.addWidget(kit.caps(title))
-            v.addWidget(label(f"One of these on completion ({chance:.0%} chance in the game data)."
-                              + (" ✓ = you received it (from your logs)." if owned is not None else ""),
-                              "MutedText", wrap=True))
-            for name in m["bp_items"]:
-                got = owned is not None and contracts_mod.blueprint_key(name) in owned
-                v.addWidget(label(("✓  " if got else "•  ") + name, "BestText" if got else "BodyText", wrap=True))
-        stages = c.get("stages") or []
-        if stages:
-            v.addSpacing(4)
-            v.addWidget(kit.caps("Stages"))
-            for i, st in enumerate(stages, 1):
-                v.addWidget(label(f"{i}. {st.get('name', '')}", "BodyText", wrap=True))
-        for cg in c.get("cargo") or []:
-            res = (cg.get("resource") or "").replace("[!]", "").strip()
-            if res:
-                v.addSpacing(4)
-                v.addWidget(kit.button(f"Find {res} in the Mining Finder →", "ghost",
-                                       lambda _c=False, r=res: self.open_mining.emit(r)), alignment=Qt.AlignLeft)
-                break
-        if c.get("id"):
-            v.addSpacing(4)
-            v.addWidget(kit.button("Payouts and ratings on SCMDB ↗", "ghost",
-                                   lambda _c=False, cid=c["id"]: osutil.open_url(outlinks.scmdb_mission(cid)),
-                                   tip="Opens this mission on scmdb.net"), alignment=Qt.AlignLeft)
-        v.addStretch(1)
-        self.scroll.setWidget(page)
-        self.scroll.verticalScrollBar().setValue(0)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(5)
+            for r, (name, d) in enumerate(detail.items()):
+                grid.addWidget(label(name[:1].upper() + name[1:], "BodyText"), r, 0)
+                grid.addWidget(kit.Bar((d.get("level") or 0) / 7, None, 110), r, 1)
+                grid.addWidget(Elided(d.get("text") or "", "MutedText"), r, 2)
+            grid.setColumnStretch(2, 1)
+            v.addLayout(grid)
+            v.addWidget(label("The game’s own difficulty rating, 1–7.", "MutedText"))
+        if not f.rowCount() and not detail:
+            v.addWidget(label("The game files don't describe it.", "MutedText"))
 
 
 # -- the view ------------------------------------------------------------------------
 
+def _defaults() -> dict:
+    return {"kind": "", "contractors": set(), "rank_min": 0, "rank_max": None, "systems": set(), "tri": {},
+            "min_pay": None, "min_rep": None, "types": set(), "max_minutes": None, "max_difficulty": 7,
+            "scu_min": None, "scu_max": None, "added": None, "events": set()}
+
+
 class MissionsView(kit.ToolPage):
     def __init__(self, channel: str, parent=None):
         super().__init__("missions", "Mission Database",
-                         "Every mission in the game: search by name, contractor, cargo or the blueprints it rewards",
+                         "Every mission in the game: search by name, contractor or the blueprints it rewards",
                          web_url=WEB_URL, parent=parent)
         self.channel = channel
         self.paths = channel_mod.resolve_channel_paths(settings.current().game_root, channel)
         self.missions: list[dict] = []
+        self.by_id: dict[str, dict] = {}
         self._raw: list[dict] = []
         self._added: dict[str, str] = {}      # contract id -> the patch it first appeared in
+        self._versions: list[str] = []
         self._rank_top = 0
         self.owned: set[str] | None = None
+        self.f = _defaults()
         self.shown = PAGE
         self.selected: dict | None = None
+        self._history: list[tuple[dict, dict]] = []
         self._columns = 2
+        self._table_rows: list[dict] = []
         self._loader = datahub.GameDataWaiter("contracts", self)
         self._loader.ready.connect(self._on_loaded)
         self._loader.progress.connect(self.show_message)
@@ -405,109 +952,68 @@ class MissionsView(kit.ToolPage):
 
     # -- layout ---------------------------------------------------------------------
     def _build_ui(self) -> None:
+        self.back_btn = kit.button("←  All missions", "ghost", self._go_back, tip="Back (Esc)")
+        self.back_btn.hide()
+        self.add_action(self.back_btn)
+        self.tiles = QWidget()
+        holder = QVBoxLayout(self.tiles)
+        holder.setContentsMargins(0, 0, 0, 0)
+        self._tile_host: QWidget | None = None
+        lay = self.layout()
+        lay.insertWidget(lay.indexOf(self.filters), self.tiles)
+        self.tiles.hide()
+
         f = self.filters
-        self.search = f.add_search("Mission, contractor or blueprint", 260)
+        self.search = f.add_search("Mission, contractor or blueprint", 300)
         self.search.textChanged.connect(lambda _t: self._debounce.start())
-        self.systems = kit.Segmented([(None, "All")], None)
-        self.systems.changed.connect(lambda _v: self._render())
-        f.add(self.systems)
-        self.type_combo = kit.Dropdown(min_width=120, tip="Mission type")
-        self.type_combo.activated.connect(lambda _i: self._render())
-        f.add(self.type_combo)
-        self.contractor_combo = kit.Dropdown(min_width=140, tip="Contractor")
-        self.contractor_combo.setMaxVisibleItems(24)
-        self.contractor_combo.activated.connect(lambda _i: self._render())
-        f.add(self.contractor_combo)
-        self.more_btn = kit.button("More filters", checkable=True)
-        self.more_btn.toggled.connect(lambda on: self.more_panel.setVisible(on))
-        f.add(self.more_btn)
+        self.menus = {
+            "contractor": _MenuButton("Contractor && rank", self._menu_contractor),
+            "system": _MenuButton("System", self._menu_system),
+            "rewards": _MenuButton("Rewards", self._menu_rewards),
+            "more": _MenuButton("More", self._menu_more),
+        }
+        for b in self.menus.values():
+            f.add(b)
         self.sort = kit.Dropdown(SORTS, marks=False)
         self.sort.activated.connect(lambda _i: self._render())
         f.add_sort(self.sort)
-
-        self.more_panel = QFrame(objectName="FilterBar")
-        mv = QVBoxLayout(self.more_panel)
-        mv.setContentsMargins(10, 8, 10, 8)
-        mv.setSpacing(8)
-        first = QHBoxLayout()
-        first.setSpacing(8)
-        self.legal = kit.Segmented([("", "Legal and illegal"), ("legal", "Legal"), ("illegal", "Illegal")], "")
-        self.legal.changed.connect(lambda _v: self._render())
-        first.addWidget(self.legal)
-        first.addSpacing(6)
-        first.addWidget(kit.caps("Events"))
-        self.event_combo = kit.Dropdown(min_width=170, tip="Event missions are hidden until you pick an event")
-        self.event_combo.activated.connect(lambda _i: self._render())
-        first.addWidget(self.event_combo)
-        first.addStretch(1)
-        mv.addLayout(first)
-        second = QHBoxLayout()
-        second.setSpacing(8)
-        self.faction_combo = kit.Dropdown(min_width=150, tip="The faction whose reputation it builds")
-        self.faction_combo.setMaxVisibleItems(24)
-        self.place_combo = kit.Dropdown(min_width=150, tip="Planets or places it's limited to")
-        self.place_combo.setMaxVisibleItems(24)
-        for combo in (self.faction_combo, self.place_combo):
-            combo.activated.connect(lambda _i: self._render())
-            second.addWidget(combo)
-        second.addSpacing(6)
-        second.addWidget(kit.caps("Rank"))
-        self.rank_min = kit.Dropdown(marks=False, tip="Lowest rank it needs, from (0 = the first step of "
-                                     "the contractor's ladder)")
-        self.rank_max = kit.Dropdown(marks=False, tip="… to")
-        for combo in (self.rank_min, self.rank_max):
-            combo.setMinimumContentsLength(2)
-            combo.activated.connect(lambda _i: self._render())
-        second.addWidget(self.rank_min)
-        second.addWidget(label("to", "MutedText"))
-        second.addWidget(self.rank_max)
-        second.addSpacing(6)
-        second.addWidget(kit.caps("Added in"))
-        self.added_combo = kit.Dropdown(min_width=130, tip="The patch it first appeared in (as this PC saw it)")
-        self.added_combo.activated.connect(lambda _i: self._render())
-        second.addWidget(self.added_combo)
-        second.addStretch(1)
-        mv.addLayout(second)
-        self.toggles: dict[str, QPushButton] = {}
-        for caption, keys in (("Rewards", ("bp", "missing", "pay", "items")),
-                              ("The work", ("ship", "fps", "cargo", "repeat", "solo"))):
-            line = QHBoxLayout()
-            line.setSpacing(6)
-            cap = kit.caps(caption)
-            cap.setFixedWidth(74)
-            line.addWidget(cap)
-            for key, text, _test in TOGGLES:
-                if key not in keys:
-                    continue
-                btn = QPushButton(text, objectName="ToggleChip")
-                btn.setCheckable(True)
-                btn.setCursor(Qt.PointingHandCursor)
-                btn.toggled.connect(lambda _on: self._render())
-                self.toggles[key] = btn
-                line.addWidget(btn)
-            line.addStretch(1)
-            mv.addLayout(line)
-        self.more_panel.hide()
-        self.add_filter_panel(self.more_panel)
+        self.view_mode = kit.Segmented([("cards", "Cards"), ("table", "Table")], "cards", compact=True)
+        self.view_mode.changed.connect(lambda _v: self._render())
+        f.add(self.view_mode)
         self.result.clear_requested.connect(self._clear)
 
-        body = QWidget()
-        row = QHBoxLayout(body)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
+        self.stack = QStackedWidget()
         self.grid_scroll = kit.scroll_area()
-        row.addWidget(self.grid_scroll, stretch=1)
-        self.detail = _DetailPane()
-        self.detail.closed.connect(self._close_detail)
-        self.detail.open_mining.connect(lambda r: self.open_tool.emit("mining", r))
-        self.detail.hide()
-        row.addWidget(self.detail)
-        self.set_content(body)
-        self.show_message("Loading the mission database…")
+        self.stack.addWidget(self.grid_scroll)
+        self.table = QTableWidget(0, len(COLUMNS), objectName="MsTable")
+        self.table.setHorizontalHeaderLabels([h for h, _k in COLUMNS])
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setMouseTracking(True)
+        self.table.viewport().setCursor(Qt.PointingHandCursor)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSortIndicatorShown(True)
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._sort_by_column)
+        self.table.cellClicked.connect(lambda r, _c: self._open_detail(self._table_rows[r])
+                                       if r < len(self._table_rows) else None)
+        self.stack.addWidget(self.table)
+        self.set_content(self.stack)
 
-    def add_filter_panel(self, panel: QWidget) -> None:
-        lay = self.layout()
-        lay.insertWidget(lay.indexOf(self.filters) + 1, panel)
+        self.detail_scroll = kit.scroll_area()
+        self.stack.addWidget(self.detail_scroll)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._escape, context=Qt.WidgetWithChildrenShortcut)
+        self.show_message("Loading the mission database…")
 
     # -- lifecycle ------------------------------------------------------------------
     def activate(self) -> None:
@@ -524,35 +1030,10 @@ class MissionsView(kit.ToolPage):
     def _on_loaded(self, data) -> None:
         self._raw = data.all() if hasattr(data, "all") else list((data or {}).get("contracts", {}).values())
         # Only the installed patch's data counts as "seen in this patch".
-        self._added, versions = contracts_mod.first_seen(
+        self._added, self._versions = contracts_mod.first_seen(
             self.paths.channel_root, [c.get("id") for c in self._raw if c.get("id")], record=self._loader.current)
         self._summarise()
-        systems = [s for s in STAR_SYSTEMS if any(s in m["systems"] for m in self.missions)]
-        self.systems.set_options([(None, "All")] + [(s, s) for s in systems], self.systems.value())
-        self._fill_combo(self.type_combo, "All types", [m["type"] for m in self.missions])
-        self._fill_combo(self.contractor_combo, "All contractors", [m["contractor"] for m in self.missions])
-        self._fill_combo(self.faction_combo, "Any faction", [m["faction"] for m in self.missions])
-        self._fill_combo(self.place_combo, "Any place", [p for m in self.missions for p in m["places"]])
-        top = max([m["rank_index"] for m in self.missions if m["rank_index"] is not None] or [0])
-        self._rank_top = top
-        for combo, value in ((self.rank_min, 0), (self.rank_max, top)):
-            current = combo.currentData()
-            combo.clear()
-            for r in range(top + 1):
-                combo.addItem(str(r), r)
-            combo.setCurrentIndex(combo.findData(current if current is not None and current <= top else value))
-        current = self.added_combo.currentData()
-        self.added_combo.clear()
-        self.added_combo.addItem("Any patch", None)
-        for i, v in enumerate(versions):
-            self.added_combo.addItem(v + (" or earlier" if i == len(versions) - 1 else ""), v)
-        self.added_combo.setCurrentIndex(max(0, self.added_combo.findData(current)))
-        events = [m["event"] for m in self.missions if m["event"]]
-        self.event_combo.clear()
-        self.event_combo.addItem("Events hidden", None)
-        for name in sorted(set(events)):
-            self.event_combo.addItem(f"{name} ({events.count(name)})", name)
-        self.event_combo.addItem("All events", "*")
+        self._rank_top = max([m["rank_index"] for m in self.missions if m["rank_index"] is not None] or [0])
         self.set_data_chip(f"Game data <b>{self.channel}</b> · {len(self.missions):,} missions")
         self._render()
 
@@ -561,122 +1042,240 @@ class MissionsView(kit.ToolPage):
         if self._raw:
             self._summarise()
             self._render()
+            if self._history:
+                m, opts = self._history[-1]
+                fresh = self.by_id.get(m["id"])
+                if fresh:
+                    self._history[-1] = (fresh, opts)
+                    self._show_page()
 
     def _summarise(self) -> None:
         owned = self.owned or set()
         self.missions = [_summary(c, owned, self._added) for c in self._raw]
-        self.toggles["missing"].setEnabled(self.owned is not None)
+        # The game spells some contractors two ways ("Citizens For / for Prosperity"): one name, the
+        # most used spelling.
+        spellings: dict[str, dict[str, int]] = {}
+        for m in self.missions:
+            if m["contractor"]:
+                names = spellings.setdefault(m["contractor"].lower(), {})
+                names[m["contractor"]] = names.get(m["contractor"], 0) + 1
+        best = {low: max(names, key=names.get) for low, names in spellings.items()}
+        for m in self.missions:
+            if m["contractor"]:
+                m["contractor"] = best[m["contractor"].lower()]
+        self.by_id = {m["id"]: m for m in self.missions if m["id"]}
 
-    @staticmethod
-    def _fill_combo(combo, first: str, values: list[str]) -> None:
-        current = combo.currentData()
+    # -- the dropdowns -----------------------------------------------------------------
+    def _set(self, key: str, value, now: bool = True) -> None:
+        self.f[key] = value
+        self._render() if now else self._debounce.start()
+
+    def _toggle(self, key: str, value: str, on: bool) -> None:
+        (self.f[key].add if on else self.f[key].discard)(value)
+        self._render()
+
+    def _counted(self, values) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}
         for v in values:
             if v:
                 counts[v] = counts.get(v, 0) + 1
-        combo.clear()
-        combo.addItem(first, None)
-        for v in sorted(counts, key=str.lower):
-            combo.addItem(f"{v} ({counts[v]})", v)
-        i = combo.findData(current)
-        combo.setCurrentIndex(max(0, i))
+        return sorted(counts.items(), key=lambda kv: kv[0].lower())
+
+    def _rank_name(self, step: int) -> str:
+        names: dict[str, int] = {}
+        for m in self.missions:
+            if m["rank_index"] != step or not m["rank"]:
+                continue
+            if self.f["contractors"] and m["contractor"] not in self.f["contractors"]:
+                continue
+            names[m["rank"]] = names.get(m["rank"], 0) + 1
+        best = max(names, key=names.get) if names else ""
+        return f"{step + 1}. {best}" if best else f"Rank {step + 1}"
+
+    def _rank_combo(self, key: str, default: int) -> kit.Dropdown:
+        combo = kit.Dropdown([(self._rank_name(r), r) for r in range(self._rank_top + 1)], marks=False)
+        value = self.f[key] if self.f[key] is not None else default
+        combo.setCurrentIndex(max(0, combo.findData(value)))
+        combo.activated.connect(lambda _i: self._set(key, combo.currentData()))
+        return combo
+
+    def _shown_missions(self) -> list[dict]:
+        return [m for m in self.missions if not m["event"] or m["event"] in self.f["events"]]
+
+    def _menu_contractor(self, lay) -> None:
+        picks = [_Pick(name, n, name in self.f["contractors"], lambda on, v=name: self._toggle("contractors", v, on))
+                 for name, n in self._counted(m["contractor"] for m in self._shown_missions())]
+        lay.addWidget(_group("Contractor", _flow(picks)))
+        lay.addWidget(_group("Rank needed", self._rank_combo("rank_min", 0), label("to", "MutedText"),
+                             self._rank_combo("rank_max", self._rank_top)))
+
+    def _menu_system(self, lay) -> None:
+        counts = dict(self._counted(s for m in self._shown_missions() for s in m["systems"]))
+        picks = [_Pick(s, counts[s], s in self.f["systems"], lambda on, v=s: self._toggle("systems", v, on),
+                       hue_colour(s)) for s in STAR_SYSTEMS if s in counts]
+        lay.addWidget(_group("", _flow(picks)))
+
+    def _tri(self, key: str) -> _Tri:
+        def changed(state):
+            if state is None:
+                self.f["tri"].pop(key, None)
+            else:
+                self.f["tri"][key] = state
+            self._render()
+        return _Tri(TRI_LABEL[key], self.f["tri"].get(key), changed)
+
+    def _menu_rewards(self, lay) -> None:
+        keys = [k for k, _l, _t, g in TRIS if g == "pays" and (k != "missing" or self.owned is not None)]
+        lay.addWidget(_group("Pays", *[self._tri(k) for k in keys]))
+        lay.addWidget(_group("At least",
+                             _number_input("Any aUEC", self.f["min_pay"], lambda n: self._set("min_pay", n, False)),
+                             _number_input("Any rep", self.f["min_rep"], lambda n: self._set("min_rep", n, False))))
+
+    def _menu_more(self, lay) -> None:
+        types = [_Pick(t, n, t in self.f["types"], lambda on, v=t: self._toggle("types", v, on))
+                 for t, n in self._counted(m["type"] for m in self._shown_missions())]
+        lay.addWidget(_group("Type", _flow(types)))
+        lay.addWidget(_group("Taking it", *[self._tri(k) for k, _l, _t, g in TRIS if g == "taking"],
+                             kit.caps("The work"), *[self._tri(k) for k, _l, _t, g in TRIS if g == "work"]))
+        difficulty = kit.Dropdown(DIFFICULTIES, marks=False)
+        difficulty.setCurrentIndex(max(0, difficulty.findData(self.f["max_difficulty"])))
+        difficulty.activated.connect(lambda _i: self._set("max_difficulty", difficulty.currentData()))
+        added = kit.Dropdown([("Any patch", None)] + [
+            (v + (" or earlier" if i == len(self._versions) - 1 else ""), v) for i, v in enumerate(self._versions)],
+            marks=False)
+        added.setCurrentIndex(max(0, added.findData(self.f["added"])))
+        added.activated.connect(lambda _i: self._set("added", added.currentData()))
+        lay.addWidget(_group(
+            "Time and difficulty",
+            _number_input("Any minutes", self.f["max_minutes"], lambda n: self._set("max_minutes", n, False), 214),
+            difficulty,
+            kit.caps("Cargo (SCU)"),
+            _pair(_number_input("From", self.f["scu_min"], lambda n: self._set("scu_min", n, False)),
+                  _number_input("To", self.f["scu_max"], lambda n: self._set("scu_max", n, False))),
+            kit.caps("Added in"), added))
+        events = self._counted(m["event"] for m in self.missions)
+        if events:
+            lay.addWidget(_group("Events", *[
+                _Pick(e, n, e in self.f["events"], lambda on, v=e: self._toggle("events", v, on)) for e, n in events]))
 
     # -- filtering -------------------------------------------------------------------
     def _clear(self) -> None:
         self.search.clear()
-        self.systems.set_value(None)
-        for combo in (self.type_combo, self.contractor_combo, self.event_combo, self.faction_combo,
-                      self.place_combo, self.added_combo, self.rank_min):
-            combo.setCurrentIndex(0)
-        self.rank_max.setCurrentIndex(self.rank_max.count() - 1)
-        self.legal.set_value("")
-        for btn in self.toggles.values():
-            btn.blockSignals(True)
-            btn.setChecked(False)
-            btn.blockSignals(False)
+        self.f = _defaults()
         self._render()
 
-    def _visible(self) -> tuple[list[dict], int]:
+    def _passes(self, m: dict, words: list[str]) -> bool:
+        f = self.f
+        if f["systems"] and m["systems"] and not f["systems"] & set(m["systems"]):
+            return False
+        if f["contractors"] and m["contractor"] not in f["contractors"]:
+            return False
+        if f["types"] and m["type"] not in f["types"]:
+            return False
+        low, high = f["rank_min"] or 0, self._rank_top if f["rank_max"] is None else f["rank_max"]
+        if not low <= (m["rank_index"] or 0) <= high:
+            return False
+        if f["added"] and m["added"] != f["added"]:
+            return False
+        for key, want in f["tri"].items():
+            if TRI_TEST[key](m) != want:
+                return False
+        if f["min_pay"] is not None and (m["pay"] or 0) < f["min_pay"]:
+            return False
+        if f["min_rep"] is not None and (m["rep"] or 0) < f["min_rep"]:
+            return False
+        if f["max_minutes"] is not None and (not m["minutes"] or m["minutes"] > f["max_minutes"]):
+            return False
+        if f["max_difficulty"] < 7 and (m["max_difficulty"] or 0) > f["max_difficulty"]:
+            return False
+        if f["scu_min"] is not None and m["scu"] < f["scu_min"]:
+            return False
+        if f["scu_max"] is not None and m["scu"] > f["scu_max"]:
+            return False
+        return not words or all(w in m["text"] for w in words)
+
+    def _visible(self) -> tuple[list[dict], int, list[dict]]:
+        """(the missions shown, event missions hidden, the matches before the kind tile)."""
         words = self.search.text().lower().split()
-        system = self.systems.value()
-        kind = self.type_combo.currentData()
-        contractor = self.contractor_combo.currentData()
-        legal = self.legal.value()
-        event = self.event_combo.currentData()
-        faction = self.faction_combo.currentData()
-        place = self.place_combo.currentData()
-        added = self.added_combo.currentData()
-        low, high = self.rank_min.currentData() or 0, self.rank_max.currentData()
-        high = self._rank_top if high is None else high
-        tests = [t for key, _l, t in TOGGLES if self.toggles[key].isChecked()]
         hidden = 0
-        out = []
+        matches = []
         for m in self.missions:
-            if m["event"] and event != "*" and m["event"] != event:
+            if m["event"] and m["event"] not in self.f["events"]:
                 hidden += 1
                 continue
-            if system and m["systems"] and system not in m["systems"]:
-                continue
-            if kind and m["type"] != kind:
-                continue
-            if contractor and m["contractor"] != contractor:
-                continue
-            if faction and m["faction"] != faction:
-                continue
-            if place and place not in m["places"]:
-                continue
-            if not low <= (m["rank_index"] or 0) <= high:
-                continue
-            if added and m["added"] != added:
-                continue
-            if legal and m["illegal"] != (legal == "illegal"):
-                continue
-            if any(not t(m) for t in tests):
-                continue
-            if words and not all(w in m["text"] for w in words):
-                continue
-            out.append(m)
+            if self._passes(m, words):
+                matches.append(m)
+        out = [m for m in matches if not self.f["kind"] or m["kind"] == self.f["kind"]]
         key = self.sort.currentData()
         sorters = {
-            "title": (lambda m: m["title"].lower(), False),
-            "pay": (lambda m: m["pay"] or -1, True),
-            "rep": (lambda m: m["rep"] or -1, True),
-            "blueprints": (lambda m: len(m["bp_items"]), True),
-            "missing": (lambda m: m["missing"], True),
-            "time": (lambda m: m["minutes"] or 1e6, False),
-            "difficulty": (lambda m: m["difficulty"] if m["difficulty"] is not None else 8, False),
-            "contractor": (lambda m: m["contractor"].lower(), False),
+            "title": lambda m: m["title"].lower().lstrip("["),
+            "pay": lambda m: m["pay"] if m["pay"] is not None else -1e12,
+            "rep": lambda m: m["rep"] or -1,
+            "blueprints": lambda m: len(m["bp_items"]),
+            "missing": lambda m: m["missing"],
+            "rank": lambda m: m["rank_index"] or 0,
+            "time": lambda m: m["minutes"] or 1e6,
+            "difficulty": lambda m: m["difficulty"] if m["difficulty"] is not None else 8,
+            "contractor": lambda m: m["contractor"].lower(),
         }
-        by, desc = sorters.get(key, sorters["title"])
         out.sort(key=lambda m: m["title"].lower())
-        out.sort(key=by, reverse=desc)
-        return out, hidden
+        out.sort(key=sorters.get(key, sorters["title"]), reverse=key in SORT_DESC)
+        return out, hidden, matches
 
     def _chips(self) -> list:
-        chips = []
+        f, chips = self.f, []
+
+        def drop(key, value=None):
+            def go(_c=False):
+                if value is None:
+                    self.f[key] = _defaults()[key]
+                else:
+                    self.f[key].discard(value)
+                self._render()
+            return go
         if self.search.text().strip():
             chips.append((f"“{self.search.text().strip()}”", lambda _c=False: self.search.clear()))
-        if self.systems.value():
-            chips.append((self.systems.value(), lambda _c=False: (self.systems.set_value(None), self._render())))
-        for combo in (self.type_combo, self.contractor_combo, self.event_combo, self.faction_combo,
-                      self.place_combo):
-            if combo.currentIndex() > 0:
-                chips.append((combo.currentText().rsplit(" (", 1)[0],
-                              lambda _c=False, c=combo: (c.setCurrentIndex(0), self._render())))
-        low, high = self.rank_min.currentData() or 0, self.rank_max.currentData()
-        if high is not None and (low, high) != (0, self._rank_top):
-            chips.append((f"Rank {low}–{high}", lambda _c=False: (
-                self.rank_min.setCurrentIndex(0), self.rank_max.setCurrentIndex(self.rank_max.count() - 1),
-                self._render())))
-        if self.added_combo.currentIndex() > 0:
-            chips.append((f"Added in {self.added_combo.currentData()}",
-                          lambda _c=False: (self.added_combo.setCurrentIndex(0), self._render())))
-        if self.legal.value():
-            chips.append((self.legal.value().title(), lambda _c=False: (self.legal.set_value(""), self._render())))
-        for key, text, _t in TOGGLES:
-            if self.toggles[key].isChecked():
-                chips.append((text, lambda _c=False, b=self.toggles[key]: b.setChecked(False)))
+        for key in ("contractors", "systems", "types", "events"):
+            for v in sorted(f[key]):
+                chips.append((v, drop(key, v)))
+        if (f["rank_min"] or 0) > 0 or (f["rank_max"] is not None and f["rank_max"] < self._rank_top):
+            high = self._rank_top if f["rank_max"] is None else f["rank_max"]
+
+            def ranks(_c=False):
+                self.f["rank_min"], self.f["rank_max"] = 0, None
+                self._render()
+            chips.append((f"Rank {f['rank_min'] + 1}–{high + 1}", ranks))
+        for key, want in f["tri"].items():
+            def tri(_c=False, k=key):
+                self.f["tri"].pop(k, None)
+                self._render()
+            chips.append((("" if want else "Not: ") + TRI_LABEL[key], tri))
+        for key, text in (("min_pay", "≥ {:,} aUEC"), ("min_rep", "Rep ≥ {:,}"), ("max_minutes", "≤ {} min")):
+            if f[key] is not None:
+                chips.append((text.format(f[key]), drop(key)))
+        if f["max_difficulty"] < 7:
+            chips.append((f"Difficulty ≤ {f['max_difficulty']}", drop("max_difficulty")))
+        if f["scu_min"] is not None or f["scu_max"] is not None:
+            def scu(_c=False):
+                self.f["scu_min"] = self.f["scu_max"] = None
+                self._render()
+            chips.append((f"Cargo {f['scu_min'] or 0}–{f['scu_max'] if f['scu_max'] is not None else '∞'} SCU", scu))
+        if f["added"]:
+            chips.append((f"Added in {f['added']}", drop("added")))
         return chips
+
+    def _menu_counts(self) -> None:
+        f = self.f
+        ranks = int((f["rank_min"] or 0) > 0 or (f["rank_max"] is not None and f["rank_max"] < self._rank_top))
+        tri = f["tri"]
+        self.menus["contractor"].set_count(len(f["contractors"]) + ranks)
+        self.menus["system"].set_count(len(f["systems"]))
+        self.menus["rewards"].set_count(sum(1 for k, _l, _t, g in TRIS if g == "pays" and k in tri)
+                                        + (f["min_pay"] is not None) + (f["min_rep"] is not None))
+        self.menus["more"].set_count(
+            len(f["types"]) + len(f["events"]) + sum(1 for k, _l, _t, g in TRIS if g != "pays" and k in tri)
+            + (f["max_minutes"] is not None) + (f["max_difficulty"] < 7)
+            + (f["scu_min"] is not None or f["scu_max"] is not None) + bool(f["added"]))
 
     # -- rendering ----------------------------------------------------------------------
     def resizeEvent(self, event):
@@ -684,32 +1283,87 @@ class MissionsView(kit.ToolPage):
         QTimer.singleShot(0, self._relayout)
 
     def _wanted_columns(self) -> int:
-        width = self.body.width() - (DETAIL_WIDTH + 12 if self.detail.isVisible() else 0) - 14
-        return max(1, min(4, width // CARD_MIN_WIDTH))
+        return max(1, min(4, (self.body.width() - 14) // CARD_MIN_WIDTH))
 
     def _relayout(self) -> None:
-        if self._wanted_columns() != self._columns and self.missions:
+        if not self.missions:
+            return
+        self._render_tiles(self._last_matches) if hasattr(self, "_last_matches") else None
+        if self.view_mode.value() == "cards" and self._wanted_columns() != self._columns:
             self._render(keep_page=True)
 
+    def _render_tiles(self, matches: list[dict]) -> None:
+        counts: dict[str, int] = {}
+        missing: dict[str, int] = {}
+        for m in matches:
+            counts[m["kind"]] = counts.get(m["kind"], 0) + 1
+            if m["missing"]:
+                missing[m["kind"]] = missing.get(m["kind"], 0) + 1
+        known = self.owned is not None
+        tiles = [("all", "Everything", len(matches), sum(missing.values()) if known else None)]
+        tiles += [(k, t, counts.get(k, 0), missing.get(k) if known else None) for k, t in KINDS
+                  if counts.get(k) or self.f["kind"] == k]
+        # Always one row (at least six columns wide, so a few tiles stay tile-sized).
+        cols = max(6, len(tiles))
+        host = QWidget()
+        grid = QGridLayout(host)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
+        for i, (key, title, n, miss) in enumerate(tiles):
+            on = self.f["kind"] == key or (key == "all" and not self.f["kind"])
+            tile = _KindTile(key, title, n, miss, on)
+            tile.clicked.connect(lambda _c=False, k=key: self._pick_kind(k))
+            grid.addWidget(tile, i // cols, i % cols)
+        for c in range(cols):
+            grid.setColumnStretch(c, 1)
+        if self._tile_host is not None:
+            self.tiles.layout().removeWidget(self._tile_host)
+            kit.drop(self._tile_host)
+        self.tiles.layout().addWidget(host)
+        self._tile_host = host
+        self.tiles.show()
+
+    def _pick_kind(self, key: str) -> None:
+        self.f["kind"] = "" if key == "all" or self.f["kind"] == key else key
+        self._render()
+
+    def _sort_by_column(self, col: int) -> None:
+        key = COLUMNS[col][1]
+        if key:
+            self.sort.setCurrentIndex(max(0, self.sort.findData(key)))
+            self._render()
+
     def _render(self, keep_page: bool = False) -> None:
-        if not self.missions:
+        if not self.missions or self._history:
             return
         if not keep_page:
             self.shown = PAGE
-        visible, hidden = self._visible()
+        visible, hidden, matches = self._visible()
+        self._last_matches = matches
+        self._render_tiles(matches)
+        self._menu_counts()
         total = len(self.missions)
         n = len(visible)
         text = f"{n:,} of {total:,} missions" if n != total else f"{total:,} missions"
         if hidden:
-            text += f" · {hidden} event missions hidden (pick an event under More filters)"
+            text += f" · {hidden} event missions hidden (pick events under More)"
         self.result.set_count(text)
-        self.result.set_chips(self._chips())
+        self.result.set_chips(self._chips(), clearable=bool(self._chips()) or bool(self.f["kind"]))
         self.show_content()
+        table = self.view_mode.value() == "table"
+        self.stack.setCurrentWidget(self.table if table else self.grid_scroll)
         if not visible:
+            self.stack.setCurrentWidget(self.grid_scroll)
             self.grid_scroll.setWidget(kit.EmptyState(
                 "No mission matches",
-                "Try fewer words, another system or type, or clear the filters.", "Clear filters", self._clear))
+                "Try fewer words, another kind or system, or clear the filters.", "Clear filters", self._clear))
             return
+        if table:
+            self._render_table(visible)
+        else:
+            self._render_cards(visible, keep_page)
+
+    def _render_cards(self, visible: list[dict], keep_page: bool) -> None:
         words = self.search.text().lower().split()
         self._columns = self._wanted_columns()
         host = QWidget()
@@ -738,17 +1392,97 @@ class MissionsView(kit.ToolPage):
         self.grid_scroll.setWidget(host)
         self.grid_scroll.verticalScrollBar().setValue(keep)
 
+    def _render_table(self, visible: list[dict]) -> None:
+        t = self.table
+        t.setUpdatesEnabled(False)
+        t.clearContents()
+        t.setRowCount(len(visible))
+        known = self.owned is not None
+        icons: dict[str, QIcon] = {}
+        right = Qt.AlignRight | Qt.AlignVCenter
+        for r, m in enumerate(visible):
+            pay = m["pay"]
+            if m["bp_items"]:
+                bps = f"{m['owned']} / {len(m['bp_items'])}" if known else str(len(m["bp_items"]))
+            else:
+                bps = "—"
+            cells = [m["title"], m["contractor"] or "—", m["type"] or "—", m["rank"] or "Any",
+                     signed_auec(pay) if pay is not None else "—", f"+{m['rep']:,}" if m["rep"] else "—", bps]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setForeground(QColor(PALETTE["text_primary"]))
+                    item.setToolTip(m["title"])
+                if col == 2:
+                    if m["kind"] not in icons:
+                        icons[m["kind"]] = QIcon(kind_icon(m["kind"], size=16))
+                    item.setIcon(icons[m["kind"]])
+                if COLUMNS[col][1] in NUMERIC:
+                    item.setTextAlignment(right)
+                if col == 4 and (pay or 0) < 0:
+                    item.setForeground(QColor(PALETTE["warning"]))
+                elif text == "—":
+                    item.setForeground(QColor(PALETTE["text_muted"]))
+                t.setItem(r, col, item)
+        self._table_rows = visible
+        key = self.sort.currentData()
+        col = next((i for i, (_h, k) in enumerate(COLUMNS) if k == key), -1)
+        t.horizontalHeader().setSortIndicator(col, Qt.DescendingOrder if key in SORT_DESC else Qt.AscendingOrder)
+        t.setUpdatesEnabled(True)
+
     def _show_more(self) -> None:
         self.shown += PAGE
         self._render(keep_page=True)
 
+    # -- a mission's page ---------------------------------------------------------------
     def _open_detail(self, m: dict) -> None:
+        self._list_scroll = self.grid_scroll.verticalScrollBar().value()
+        self._history = []
         self.selected = m
-        self.detail.show_mission(m, self.owned)
-        self.detail.show()
-        QTimer.singleShot(0, lambda: self._render(keep_page=True))
+        self._show_detail(m)
+
+    def _show_detail(self, m: dict, all_needs: bool = False, brief_open: bool = False, push: bool = True) -> None:
+        opts = {"all_needs": all_needs, "brief_open": brief_open}
+        if push or not self._history:
+            self._history.append((m, opts))
+        else:
+            self._history[-1] = (m, opts)
+        self._show_page(keep_scroll=not push)
+
+    def _show_page(self, keep_scroll: bool = False) -> None:
+        m, opts = self._history[-1]
+        at = self.detail_scroll.verticalScrollBar().value() if keep_scroll else 0
+        self.detail_scroll.setWidget(_DetailPage(m, self, **opts))
+        self.detail_scroll.verticalScrollBar().setValue(at)
+        for w in (self.tiles, self.filters, self.result):
+            w.hide()
+        self.back_btn.setText("←  Back" if len(self._history) > 1 else "←  All missions")
+        self.back_btn.show()
+        self.show_content()
+        self.stack.setCurrentWidget(self.detail_scroll)
+
+    def _go_back(self) -> None:
+        if len(self._history) > 1:
+            self._history.pop()
+            self._show_page()
+        else:
+            self._close_detail()
 
     def _close_detail(self) -> None:
-        self.selected = None
-        self.detail.hide()
-        QTimer.singleShot(0, lambda: self._render(keep_page=True))
+        if not self._history:
+            return
+        self._history = []
+        self.back_btn.hide()
+        for w in (self.tiles, self.filters, self.result):
+            w.show()
+        self._render(keep_page=True)
+        QTimer.singleShot(0, lambda: self.grid_scroll.verticalScrollBar().setValue(getattr(self, "_list_scroll", 0)))
+
+    def _escape(self) -> None:
+        if self._history:
+            self._go_back()
+        elif self.search.hasFocus() and self.search.text():
+            self.search.clear()
+
+    def deactivate(self) -> None:
+        pass

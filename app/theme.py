@@ -1578,6 +1578,150 @@ QInputDialog QLineEdit {{
     background: rgba(25, 34, 42, 0.88);
     border: 1px solid {info_dim};
 }}
+/* Mission Database (missions_view): kind tiles, dropdowns, table, a mission's page */
+#MsKind {{
+    background: {bg_panel};
+    border: 1px solid {border};
+    border-radius: 12px;
+    text-align: left;
+}}
+#MsKind:hover {{
+    border: 1px solid {border_hover};
+}}
+#MsKind:checked {{
+    background: rgba(255, 255, 255, 0.04);
+}}
+#MsKindTitle {{
+    color: {text_secondary};
+    font-size: 13px;
+    font-weight: 600;
+    background: transparent;
+}}
+#MsKindCount {{
+    color: {text_primary};
+    font-size: 16px;
+    font-weight: 800;
+    background: transparent;
+}}
+#MsKindMine {{
+    color: {success};
+    font-size: 11px;
+    background: transparent;
+}}
+#MsMenuButton {{
+    background: {bg_input};
+    border: 1px solid {border};
+    border-radius: 6px;
+    color: {text_secondary};
+    font-size: 12px;
+    padding: 6px 11px;
+}}
+#MsMenuButton:hover {{
+    border: 1px solid {border_hover};
+    color: {text_primary};
+}}
+#MsMenuButton[set="true"] {{
+    background: {info_soft};
+    border: 1px solid {info_dim};
+    color: {text_primary};
+}}
+#MsPopup {{
+    background: {bg_panel_solid};
+    border: 1px solid {border_strong};
+    border-radius: 10px;
+}}
+QLabel#PickBox {{
+    color: {bg_panel_solid};
+    font-size: 10px;
+    font-weight: 800;
+}}
+#PickBox[no="true"] {{
+    background: {danger};
+    border: 1px solid {danger};
+}}
+#MsWho {{
+    color: {text_secondary};
+    font-size: 13px;
+}}
+#MsCost {{
+    color: {warning};
+    font-size: 13px;
+    font-weight: 600;
+}}
+#MsTable {{
+    background: {bg_panel};
+    border: 1px solid {border};
+    border-radius: 12px;
+    color: {text_secondary};
+    font-size: 12px;
+    outline: none;
+}}
+#MsTable::item {{
+    padding: 0 8px;
+    border-bottom: 1px solid rgba(218, 197, 164, 0.08);
+}}
+#MsTable::item:hover {{
+    background: {bg_hover};
+}}
+#MsTable::item:selected {{
+    background: {info_soft};
+    color: {text_primary};
+}}
+#MsTable QHeaderView::section {{
+    background: transparent;
+    color: {text_muted};
+    border: none;
+    border-bottom: 1px solid {border};
+    padding: 8px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+#MsTable QTableCornerButton::section {{
+    background: transparent;
+    border: none;
+}}
+#MsEyebrow {{
+    color: {text_muted};
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+}}
+#MsFlags {{
+    color: {text_muted};
+    font-size: 12px;
+}}
+#MsKpi {{
+    background: {bg_input};
+    border: 1px solid {border};
+    border-radius: 10px;
+}}
+#MsKpiValue {{
+    color: {text_primary};
+    font-size: 19px;
+    font-weight: 700;
+    background: transparent;
+}}
+#MsKpiValue[state="cost"] {{
+    color: {warning};
+}}
+#MsKpiValue[state="muted"] {{
+    color: {text_muted};
+}}
+#MsKpiValue[state="text"] {{
+    font-size: 15px;
+}}
+#MsTextLink {{
+    background: transparent;
+    border: none;
+    color: {info};
+    text-align: left;
+    padding: 0;
+    font-size: 13px;
+}}
+#MsTextLink:hover {{
+    color: {text_primary};
+    text-decoration: underline;
+}}
 #StatSmall {{
     color: {text_primary};
     font-size: 13px;

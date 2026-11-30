@@ -4,7 +4,9 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
-- Missions show their aUEC pay: the fixed amount, or the game's own calculation from the mission's time and difficulty (most missions). New "Most aUEC" sort; the overlay's mission cards show it too.
+- Missions show their aUEC pay: the fixed amount, or the game's own calculation from the mission's time and difficulty (most missions). New "aUEC" sort; the overlay's mission cards show it too.
+- **Mission Database, redesigned** to match sc-toolbox.com: kind tiles (Combat, Hauling, Mining & salvage…) with how many pay blueprints you don't have; one filter bar with dropdowns (Contractor & rank, System, Rewards, More) that never scroll inside; cards or a sortable table. A card shows the contractor, aUEC, rep and blueprints you have / in the pools. Clicking a mission opens its page (Back returns to the list): blueprint pools with the ones you have ticked, pay (and the same mission's pay at other ranks, partial-pay bands, buy-in), how to take it (rank, the chain's earlier missions, cooldowns, what happens if you abandon or fail it, party size) and the work (enemies per stage, cargo, steps, difficulty), then the briefing.
+- 386 older missions are in the Mission Database now (mostly Covalex hauling, with fixed pay), and the titles and texts are the game's own, also with a community localization (StarStrings) installed. Salvage claims show their buy-in as negative aUEC.
 
 - Overlay, vertical layout: the tools are now a column of tabs on the screen-edge side of the panel (right, or left when the overlay sits on the left half), with click-through, minimise, layout, slide and ⋯ at its foot. Collapsing slides the panel into the column, so only the tools stay on screen; click a tool (or the slide button) to bring it back.
 
@@ -18,9 +20,8 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 - **Org events are hidden for now.** The Events tool, its home tile and the overlay's next-op
   reminder are gone from the launcher, and it no longer checks sc-toolbox.com for events.
-- **Links to the specialist sites.** A mission's details open it on SCMDB (payouts and community
-  ratings), a resource picked in the Mining Finder has its prices on UEX, and a ship in My Ships
-  opens on SPViewer (flight performance) next to Erkul.
+- **Links to the specialist sites.** A resource picked in the Mining Finder has its prices on UEX,
+  and a ship in My Ships opens on SPViewer (flight performance) next to Erkul.
 - **"Is it safe?"** Settings links to sc-toolbox.com/safety: what the launcher and overlay read,
   what they change (only when you ask), what they never do, and how to check your download.
   Releases now also come with a SHA256SUMS.txt.

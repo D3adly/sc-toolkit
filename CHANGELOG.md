@@ -2,7 +2,7 @@
 
 What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The newest version is at the top.
 
-## Unreleased
+## 0.9.0 (2026-12-07)
 
 - **The launcher is now called Uplink** (by sc-toolbox.com). Same app, same settings, same account: only the name changed. Updates keep working as before.
 - **Overlay hotkeys vs. the game's keys:** Settings now warns when Star Citizen already uses an overlay hotkey (from the game's defaults and your own rebinds), and names the game action that loses the key while Uplink runs.

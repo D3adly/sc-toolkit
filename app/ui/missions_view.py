@@ -18,6 +18,7 @@ import re
 import threading
 import traceback
 from math import ceil
+from urllib.parse import quote
 
 from PySide6.QtCore import QByteArray, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QIntValidator, QKeySequence, QPainter, QPixmap, QShortcut
@@ -40,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.channel import PERSISTENT_CHANNELS
-from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, settings
+from app import channel as channel_mod, contracts as contracts_mod, datahub, gamelog, osutil, portal, settings
 from app.theme import PALETTE, hue as hue_colour
 from app.ui import kit
 from app.ui.kit import label
@@ -88,18 +89,19 @@ SORTS = [
     ("Rep", "rep"),
     ("Blueprints", "blueprints"),
     ("Blueprints you don't have", "missing"),
+    ("Item rewards", "items"),
     ("Rank", "rank"),
     ("Quickest", "time"),
     ("Easiest", "difficulty"),
     ("Contractor", "contractor"),
     ("System", "system"),
 ]
-SORT_DESC = {"pay", "rep", "blueprints", "missing"}
+SORT_DESC = {"pay", "rep", "blueprints", "missing", "items"}
 
 # The table's columns: (heading, sort key or None)
 COLUMNS = [("Mission", "title"), ("Contractor", "contractor"), ("System", "system"), ("Type", None), ("Rank", "rank"),
-           ("aUEC", "pay"), ("Rep", "rep"), ("Blueprints", "blueprints")]
-NUMERIC = {"pay", "rep", "blueprints"}
+           ("aUEC", "pay"), ("Rep", "rep"), ("Blueprints", "blueprints"), ("Items", "items")]
+NUMERIC = {"pay", "rep", "blueprints", "items"}
 
 DIFFICULTIES = [("Any difficulty", 7)] + [(f"Difficulty up to {n}", n) for n in range(2, 7)]
 
@@ -221,6 +223,8 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         # aUEC: fixed, else the calculated estimate; a claim that only costs: minus its buy-in.
         "pay": paid if paid is not None else (-c["buy_in"] if c.get("buy_in") else None),
         "items": c.get("items") or [],
+        # What it asks you to bring: lines of alternatives (Wikelo's recipes, gathering jobs).
+        "hand_in": c.get("hand_in") or [],
         "combat": c.get("combat") or [],
         "scu": sum(max(x.get("min_scu") or 0, x.get("max_scu") or 0) for x in cargo),
         "once_only": bool(c.get("once_only")),
@@ -234,8 +238,36 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "missing": len(items) - have,
     }
     resources = [(x.get("resource") or "").replace("[!]", "").strip() for x in cargo]
-    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["type"], *items, *resources]).lower()
+    wants = [o.get("name") or "" for line in m["hand_in"] for o in line]
+    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["type"], *items, *resources,
+                          *(i.get("name") or "" for i in m["items"]), *wants]).lower()
     return m
+
+
+def _pays_in_items(c: dict) -> bool:
+    """No aUEC at all (Wikelo's trades): no fixed or calculated pay, but items."""
+    return not c.get("calculated_payout") and not c.get("payout") and bool(c.get("items"))
+
+
+def item_label(item: dict) -> str:
+    """"2 × MG Scrip"; one of a kind is just its name."""
+    n = item.get("amount") or 1
+    return f"{n} × {item.get('name', '')}" if n > 1 else item.get("name", "")
+
+
+# -- where an item leads: sc-toolbox.com's ship and blueprint pages, UEX's marketplace ----------
+
+def ship_url(cls: str) -> str:
+    return f"{portal.service_url()}/ships?open=cls:{quote(cls)}"
+
+
+def blueprints_url(name: str) -> str:
+    return f"{portal.service_url()}/blueprints?q={quote(name)}"
+
+
+def uex_selling_url(name: str) -> str:
+    """Players selling it on UEX, cheapest first (the filters UEX's own WTS and sort buttons set)."""
+    return f"https://uexcorp.space/marketplace/home/?search={quote(name)}&operation=sell&sort=price_asc"
 
 
 class _OwnedLoader(QObject):
@@ -433,7 +465,7 @@ def _pair(*widgets) -> QHBoxLayout:
 class MissionCard(QFrame):
     clicked = Signal(object)
 
-    def __init__(self, m: dict, matched: list[str], selected: bool, owned_known: bool, parent=None):
+    def __init__(self, m: dict, note: tuple[str, str] | None, selected: bool, owned_known: bool, parent=None):
         super().__init__(parent, objectName="MissionCard")
         self.m = m
         self.setProperty("selected", selected)
@@ -477,8 +509,8 @@ class MissionCard(QFrame):
             col.addWidget(label(value, name, rich=True))
             stats.addLayout(col, stretch=1)
         v.addLayout(stats)
-        if matched:
-            v.addWidget(Elided("Blueprint: " + ", ".join(matched), "MatchText"))
+        if note:  # (text, style): why a search found it, else the items it pays
+            v.addWidget(Elided(note[0], note[1]))
         v.addStretch(1)
         foot = QHBoxLayout()
         foot.setSpacing(8)
@@ -608,7 +640,8 @@ class _DetailPage(QWidget):
         elif c.get("payout_estimate"):
             pay_kind = "the game’s calculation"
         else:
-            pay_kind = "buy-in: you pay to take it" if c.get("buy_in") else "set when offered"
+            pay_kind = ("buy-in: you pay to take it" if c.get("buy_in") else
+                        "pays in items" if _pays_in_items(c) else "set when offered")
         ladder = c.get("rank_ladder") if c.get("rank_ladder") not in (None, "", "Standing") else ""
         deadline = c.get("deadline_minutes")
         for caption, value, sub, state in (
@@ -635,6 +668,7 @@ class _DetailPage(QWidget):
 
         self._blueprints(v)
         self._pay(v, pay)
+        self._hand_in(v)
         self._taking(v, offered, where, all_needs)
         self._work(v)
         if c.get("description"):
@@ -735,6 +769,8 @@ class _DetailPage(QWidget):
                           "difficulty. The offer can differ by a step of 250, or more for big cargo hauls.")
         elif c.get("buy_in"):
             f.add("aUEC", f"None: you pay {money(c['buy_in'])} aUEC for the claim and keep what you salvage")
+        elif _pays_in_items(c):
+            f.add("aUEC", "None: it pays in items")
         else:
             f.add("aUEC", "Set by the game when it offers the mission")
         variants = self._variants()
@@ -762,9 +798,61 @@ class _DetailPage(QWidget):
         if c.get("buy_in") and pay is not None and pay > 0:
             f.add("Buy-in", f"{money(c['buy_in'])} aUEC to take it")
         if m["items"]:
-            f.add("Items", ", ".join(f"{i.get('amount', 1)} × {i.get('name', '')}" for i in m["items"]))
+            f.add("Items", _lines(*(self._item_row(i) for i in m["items"])))
         f.add("Reputation", f"+{m['rep']:,} with {m['contractor'] or m['faction']}" if m["rep"] else "None")
         v.addLayout(f)
+
+    def _item_row(self, item: dict) -> QHBoxLayout:
+        """An item it pays: its ship or blueprint page on sc-toolbox.com when it has one."""
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        n, name = item.get("amount") or 1, item.get("name", "")
+        row.addWidget(label(f"{n} ×", "MutedText"))
+        if item.get("vehicle") and item.get("class"):
+            row.addWidget(_link(name + "  ↗", lambda _c=False, u=ship_url(item["class"]): osutil.open_url(u),
+                                "The ship on sc-toolbox.com"))
+        elif self.view.craftable(name):
+            row.addWidget(_link(name + "  ↗", lambda _c=False, u=blueprints_url(name): osutil.open_url(u),
+                                "Its blueprint on sc-toolbox.com"))
+        else:
+            row.addWidget(label(name, "BodyText"))
+        row.addStretch(1)
+        return row
+
+    def _hand_in(self, v: QVBoxLayout) -> None:
+        """What it asks you to bring (Wikelo's recipes): each item with where to get it."""
+        lines = self.m["hand_in"]
+        if not lines:
+            return
+        self._section(v, "Wikelo wants" if self.m["contractor"] == "Wikelo" else "Bring",
+                      "everything listed; where a line has options, any one of them")
+        for line in lines:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            for j, o in enumerate(line):
+                if j:
+                    row.addWidget(label("or", "MutedText"))
+                row.addWidget(label(f"{o.get('amount') or 1}{'+' if o.get('or_more') else ''} ×", "MutedText"))
+                row.addWidget(label(o.get("name", ""), "BodyText"))
+                row.addWidget(self._source(o))
+            row.addStretch(1)
+            v.addLayout(row)
+
+    def _source(self, o: dict) -> QWidget:
+        """Where to get an item it asks for: craft it, fly it, mine it, earn it, or buy it (UEX)."""
+        name, cls = o.get("name", ""), o.get("class") or ""
+        if self.view.craftable(name):
+            return _link("Craft it ↗", lambda _c=False, u=blueprints_url(name): osutil.open_url(u),
+                         "Its blueprint on sc-toolbox.com")
+        if o.get("vehicle") and cls:
+            return _link("The ship ↗", lambda _c=False, u=ship_url(cls): osutil.open_url(u))
+        ore = self.view.mining_resource(cls, name)
+        if ore:
+            return _link("Where to mine →", lambda _c=False, r=ore: self.view.open_tool.emit("mining", r))
+        if cls.lower() in self.view.rewarded_classes():
+            return _link("Missions paying it →", lambda _c=False, n=name: self.view.search_for(n))
+        return _link("Buy on UEX ↗", lambda _c=False, u=uex_selling_url(name): osutil.open_url(u),
+                     "Players selling it on uexcorp.space, cheapest first")
 
     def _taking(self, v: QVBoxLayout, offered: str, where: str, all_needs: bool) -> None:
         c, m = self.m["c"], self.m
@@ -909,6 +997,9 @@ class MissionsView(kit.ToolPage):
         self._history: list[tuple[dict, dict]] = []
         self._columns = 2
         self._table_rows: list[dict] = []
+        self._data = None
+        self._mining_names: dict[str, str] | None = None
+        self._rewarded: set[str] | None = None
         self._loader = datahub.GameDataWaiter("contracts", self)
         self._loader.ready.connect(self._on_loaded)
         self._loader.progress.connect(self.show_message)
@@ -985,12 +1076,38 @@ class MissionsView(kit.ToolPage):
         if self.owned is None:
             self._owned_loader.run()
 
+    def craftable(self, name: str) -> bool:
+        """Has a crafting blueprint (armour, weapons, metamaterials…)."""
+        return bool(self._data and name and self._data.blueprint_category(name))
+
+    def mining_resource(self, cls: str, name: str) -> str | None:
+        """The Mining Finder's name for an ore or mineral ("Jaclium (Ore)" → "Jaclium"), if it has it."""
+        if not cls.lower().startswith(("harvestable_mineral", "harvestable_ore")):
+            return None
+        if self._mining_names is None:
+            data = datahub.read_game("mining", self.paths.channel_root) or {}
+            self._mining_names = {r["name"].lower(): r["name"] for r in (data.get("resources") or {}).values()
+                                  if r.get("name")}
+        return self._mining_names.get(re.sub(r"\s*\(.*\)$", "", name).strip().lower())
+
+    def rewarded_classes(self) -> set[str]:
+        """Item classes some mission pays (Wikelo Favor, scrip…), lower case."""
+        if self._rewarded is None:
+            self._rewarded = {(i.get("class") or "").lower() for m in self.missions for i in m["items"]}
+        return self._rewarded
+
+    def search_for(self, text: str) -> None:
+        """From a mission's page: back to the list, searching for this."""
+        self._close_detail()
+        self.focus_on(text)
+
     def focus_on(self, text: str) -> None:
         """Links from other tools: search for this (a mission, contractor or blueprint)."""
         self.search.setText(str(text))
         self._render()
 
     def _on_loaded(self, data) -> None:
+        self._data = data if hasattr(data, "blueprint_category") else None
         self._raw = data.all() if hasattr(data, "all") else list((data or {}).get("contracts", {}).values())
         # Only the installed patch's data counts as "seen in this patch".
         self._added, self._versions = contracts_mod.first_seen(
@@ -1015,6 +1132,7 @@ class MissionsView(kit.ToolPage):
     def _summarise(self) -> None:
         owned = self.owned or set()
         self.missions = [_summary(c, owned, self._added) for c in self._raw]
+        self._rewarded = None
         # The game spells some contractors two ways ("Citizens For / for Prosperity"): one name, the
         # most used spelling.
         spellings: dict[str, dict[str, int]] = {}
@@ -1176,6 +1294,7 @@ class MissionsView(kit.ToolPage):
             "rep": lambda m: m["rep"] or -1,
             "blueprints": lambda m: len(m["bp_items"]),
             "missing": lambda m: m["missing"],
+            "items": lambda m: len(m["items"]),
             "rank": lambda m: m["rank_index"] or 0,
             "time": lambda m: m["minutes"] or 1e6,
             "difficulty": lambda m: m["difficulty"] if m["difficulty"] is not None else 8,
@@ -1327,12 +1446,19 @@ class MissionsView(kit.ToolPage):
         grid.setSpacing(10)
         cols = self._columns
         for i, m in enumerate(visible[:self.shown]):
-            matched = []
+            note = None
             if words:
                 head = f"{m['title']} {m['contractor']} {m['type']}".lower()
                 if not all(w in head for w in words):
-                    matched = [b for b in m["bp_items"] if any(w in b.lower() for w in words)][:3]
-            card = MissionCard(m, matched, m is self.selected, self.owned is not None)
+                    hit = lambda names: [n for n in names if any(w in n.lower() for w in words)][:3]
+                    wants = hit([o.get("name") or "" for line in m["hand_in"] for o in line])
+                    if hit(m["bp_items"]):
+                        note = ("Blueprint: " + ", ".join(hit(m["bp_items"])), "MatchText")
+                    elif wants and not hit([i.get("name") or "" for i in m["items"]]):
+                        note = ("Wants: " + ", ".join(wants), "MatchText")
+            if note is None and m["items"]:
+                note = ("Items: " + ", ".join(item_label(i) for i in m["items"]), "MsWho")
+            card = MissionCard(m, note, m is self.selected, self.owned is not None)
             card.clicked.connect(self._open_detail)
             grid.addWidget(card, i // cols, i % cols)
         for c in range(cols):
@@ -1362,7 +1488,8 @@ class MissionsView(kit.ToolPage):
             else:
                 bps = "—"
             cells = [m["title"], m["contractor"] or "—", " · ".join(m["systems"]) or "Anywhere", m["type"] or "—", m["rank"] or "Any",
-                     signed_auec(pay) if pay is not None else "—", f"+{m['rep']:,}" if m["rep"] else "—", bps]
+                     signed_auec(pay) if pay is not None else "—", f"+{m['rep']:,}" if m["rep"] else "—", bps,
+                     str(len(m["items"])) if m["items"] else "—"]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if col == 0:
@@ -1377,6 +1504,8 @@ class MissionsView(kit.ToolPage):
                     item.setIcon(icons[m["kind"]])
                 if COLUMNS[col][1] in NUMERIC:
                     item.setTextAlignment(right)
+                if COLUMNS[col][1] == "items" and m["items"]:
+                    item.setToolTip("\n".join(item_label(i) for i in m["items"]))
                 if col == 5 and (pay or 0) < 0:
                     item.setForeground(QColor(PALETTE["warning"]))
                 elif text == "—" and col != 2:

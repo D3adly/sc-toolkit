@@ -522,6 +522,9 @@ def _detail_rows(info: dict | None) -> list[tuple]:
         low, high = c.get("min_scu") or 0, c.get("max_scu") or 0
         amount = f"{low:g} SCU" if not high or high == low else f"{low:g}–{high:g} SCU"
         rows.append(("Cargo", f"{c['resource']} · {amount}"))
+    for line in info.get("hand_in") or []:  # what to bring (Wikelo's recipes): any one option per line
+        rows.append(("Bring", " or ".join(f"{o.get('amount') or 1}{'+' if o.get('or_more') else ''} × {o.get('name', '')}"
+                                          for o in line)))
     if info.get("salvage_percent"):
         rows.append(("Salvage", f"{info['salvage_percent']}% of the hull"))
     times = []

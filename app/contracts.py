@@ -13,8 +13,8 @@ Per contract (keys of each record):
   first) and rank_ladder, max_rank, crimestat range, needs_completed
   (earlier completions required) and needs ([{id, count}]: the contracts
   that count for it), max_players, can_share, once_only
-- rewards: rep, blueprints [{chance, items}], items [{name, amount}] (e.g.
-  scrip), payout (fixed amounts only), calculated_payout, partial_payout,
+- rewards: rep, blueprints [{chance, items}], items [{name, class, amount,
+  vehicle}] (scrip, Battaglia's and Wikelo's items and ships), payout (fixed amounts only), calculated_payout, partial_payout,
   partial_bands ([{min, max, multiplier}]: done min–max % pays multiplier ×
   the reward), buy_in (aUEC you pay to take it); rules (re-accepting and
   cooldowns, minutes); enemies [{stage, kind, name, count, target}];
@@ -23,7 +23,9 @@ Per contract (keys of each record):
 - combat: "ship" and/or "fps" when the mission spawns hostile ships /
   hostile people on foot (see `_Extractor.combat`)
 - work: stages [{name, kind, starts_active}] and flow (the template's
-  mission steps), cargo [{resource, min_scu, max_scu}], salvage_percent,
+  mission steps), cargo [{resource, min_scu, max_scu}], hand_in (items to
+  bring: [[{name, class, amount, or_more, vehicle}, …], …], each line a list
+  of alternatives; Wikelo's recipes, gathering jobs), salvage_percent,
   est_minutes, deadline_minutes, difficulty and difficulty_detail
 
 The aUEC reward of "calculated" contracts (nearly all) isn't in the game
@@ -38,7 +40,9 @@ and an id that isn't in the data; they're matched by name instead.
 Also the category of every crafting blueprint (`blueprint_category`), keyed
 by the item name the log shows.
 
-Built once per game build (Game2.dcb, plus the installed localization) by
+Names are the game's own (the packed global.ini); an installed localization such
+as StarStrings only fills keys the packed one lacks, and gives the blueprint
+aliases the log may show. Built once per game build (Game2.dcb) by
 app.datahub, which caches it; read it with datahub.read_game("contracts", …).
 """
 
@@ -52,9 +56,9 @@ from app import config
 from app.datacore import DataCore
 
 CACHE = config.CACHE_DIR / "contracts"
-FORMAT = 10  # bump when the extracted shape changes
-# A localization installed next to the game (e.g. StarStrings) overrides the
-# packed one, and the log shows its names ("Received Blueprint: …").
+FORMAT = 11  # bump when the extracted shape changes
+# A localization installed next to the game (e.g. StarStrings): the log shows its names ("Received
+# Blueprint: …"), so they are aliases for matching; what we show is the game's own (packed) text.
 INSTALLED_INI = ("Data", "Localization", "english", "global.ini")
 
 _MARKUP_RE = re.compile(r"<[^>]+>")
@@ -121,6 +125,17 @@ def _find_all(obj, type_name: str, out: list | None = None) -> list:
     return out
 
 
+def _strings(obj) -> list[str]:
+    """Every string in a record, at any depth."""
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        return [s for v in obj.values() for s in _strings(v)]
+    if isinstance(obj, list):
+        return [s for v in obj for s in _strings(v)]
+    return []
+
+
 def _string_params(obj: dict) -> dict[str, str]:
     params = {}
     for p in _find_all(obj.get("paramOverrides") or {}, "ContractStringParam"):
@@ -172,6 +187,64 @@ class _Extractor:
             cls = entity_ref.split(".", 1)[-1]
             self._items[entity_ref] = _loc(self.loc, self.item_loc_key(entity_ref), cls)
         return self._items[entity_ref]
+
+    def item_ref(self, entity_ref: str, amount=1) -> dict:
+        """an item as rewards and hand-ins list it: its name, its class (the game's entity class,
+        its case kept: a ship's page is cls:<class>) and whether it is a vehicle, to link it to the ship,
+        the blueprint or a marketplace."""
+        out = {"name": self.item_name(entity_ref), "class": entity_ref.split(".", 1)[-1],
+               "amount": int(amount) if isinstance(amount, (int, float)) and amount > 0 else 1}
+        if self.is_vehicle(entity_ref):
+            out["vehicle"] = True
+        return out
+
+    def is_vehicle(self, entity_ref: str) -> bool:
+        """A ship or ground vehicle (its entity has VehicleComponentParams)."""
+        rec = self.record(entity_ref, depth=2) if entity_ref.startswith("@") else None
+        return bool(rec and _find_all(rec, "VehicleComponentParams"))
+
+    def hand_in(self, properties) -> list[list[dict]]:
+        """the items a contract asks you to bring (its hauling orders that name item classes:
+        Wikelo's recipes, gathering jobs). Each line is a list of alternatives, any one of which does;
+        commodities in SCU are `cargo`, and items the mission itself hands you aren't listed."""
+        def entry(order: dict) -> dict | None:
+            ref = order.get("entityClass")
+            if not isinstance(ref, str):
+                return None
+            least, most = order.get("minAmount") or 1, order.get("maxAmount") or 0
+            out = self.item_ref(ref, least)
+            out["or_more"] = not most or most > least
+            return out
+
+        lines: list[list[dict]] = []
+        for orders in _find_all(properties, "MissionPropertyValue_HaulingOrders"):
+            for order in orders.get("haulingOrderContent") or []:
+                kind = order.get("_type") if isinstance(order, dict) else None
+                if kind == "HaulingOrderContent_EntityClass":
+                    one = entry(order)
+                    if one:
+                        lines.append([one])
+                elif kind == "HaulingOrderContent_EntityClasses":
+                    group = self.record(order.get("haulingEntityClasses"), depth=2) or {}
+                    refs = sorted({v for v in _strings(group) if v.startswith("@EntityClassDefinition.")})
+                    options = [e for e in (entry({**order, "entityClass": r}) for r in refs) if e]
+                    if options:
+                        lines.append(options)
+                elif kind == "HaulingOrderContent_Or":
+                    options = []
+                    for option in order.get("options") or []:
+                        for sub in _find_all(option, "HaulingOrderContent_EntityClass"):
+                            one = entry(sub)
+                            if one:
+                                options.append(one)
+                    if options:
+                        lines.append(options)
+        # A template's objective names them directly (HaulingOrder_EntityClass, same fields).
+        for order in _find_all(properties, "HaulingOrder_EntityClass"):
+            one = entry(order)
+            if one:
+                lines.append([one])
+        return lines
 
     def item_loc_key(self, entity_ref: str) -> str | None:
         """The entity's name key in global.ini ("@item_Name…"), if it has one."""
@@ -532,7 +605,9 @@ class _Extractor:
             "partial_payout": template.get("partial_payout", False),
             # [{min, max, multiplier}]: done min–max % of it pays multiplier × the reward
             "partial_bands": template.get("partial_bands", []),
-            "items": [],             # [{name, amount}]
+            "items": [],             # [{name, class, amount, vehicle?}]
+            # The contract's own list, else its template's (Wikelo's ship recipes keep it there).
+            "hand_in": self.hand_in(c.get("paramOverrides") or {}) or self.hand_in(self.record(c.get("template"), depth=6) or {}),
             "rules": self.rules(avail),
             "buy_in": results.get("contractBuyInAmount") if (results.get("contractBuyInAmount") or 0) > 0 else None,
         }
@@ -573,7 +648,19 @@ class _Extractor:
         for item in _find_all(results, "ContractResult_Item"):
             entity, amount = item.get("entityClass"), item.get("amount") or 1
             if entity:
-                info["items"].append({"name": self.item_name(entity), "amount": amount})
+                info["items"].append(self.item_ref(entity, amount))
+        # Wikelo's (and others') item sets: each set has a weighting; so far every contract
+        # has one set, all of it paid. Several sets would be a random pick: then each item gets its chance.
+        for award in _find_all(results, "ContractResult_ItemsWeighting"):
+            sets = [s for s in award.get("itemAwardStructure") or [] if isinstance(s, dict)]
+            total = sum(float(s.get("weighting") or 0) for s in sets) or 1.0
+            for one in sets:
+                for a in one.get("awards") or []:
+                    if isinstance(a, dict) and a.get("entityClass"):
+                        ref = self.item_ref(a["entityClass"], a.get("amountToAward") or 1)
+                        if len(sets) > 1:
+                            ref["chance"] = round(float(one.get("weighting") or 0) / total, 3)
+                        info["items"].append(ref)
         info["rank_index"], info["rank_ladder"] = self.rank_index(c.get("minStanding") or where["rank_ref"])
         # the game fills the contractor placeholder with its name; do the same.
         for token, value in (("[Contractor]", info["contractor"]), ("[Reputation Rank]", info["rank"])):
@@ -704,7 +791,9 @@ def build(game, progress) -> dict:
     caches it per patch."""
     dc = game.dc
     packed, installed = game.loc, game.installed_loc
-    ex = _Extractor(dc, {**packed, **installed}, {**installed, **packed} if packed else None)
+    # The game's own names everywhere (an installed StarStrings adds markers: "[!] WiDoW",
+    # "… <EM4>[20 Rep]</EM4>"); the installed file only fills keys the packed one lacks.
+    ex = _Extractor(dc, {**installed, **packed})
 
     contracts: dict[str, dict] = {}
     by_name: dict[str, str] = {}

@@ -5,6 +5,9 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 ## Unreleased
 
 - Craft Plans fits the smallest window: the plan's buttons move under its name instead of pushing the Craft column off screen, and ore and material names are never cut short.
+- **Mission item rewards:** missions that pay items (scrip, Battaglia's gear, Wikelo's armour, weapons and ships) list them on their card, in a new Items column (the list in its tooltip, sortable) and on the mission's page, where a ship or a craftable item links to its page on sc-toolbox.com. Search finds missions by the items they pay and the items they ask for.
+- **Wikelo wants:** a Wikelo mission's page lists every item to bring (with "any one of" options), each with where to get it: its blueprint, the Mining Finder, the missions that pay it (Wikelo Favor) or players selling it on UEX, cheapest first. The overlay's mission details show them too ("Bring"). Missions that pay only in items say so instead of "set when offered".
+- Mission names, contractors and item names are the game's own, also with StarStrings installed (no more "[!] WiDoW" or "ATLS Orange Line [20 Rep]").
 
 ## 0.9.0 (2026-12-07)
 

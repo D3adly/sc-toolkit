@@ -595,6 +595,9 @@ class MainWindow(QMainWindow):
         elif command == "craftplans-changed":  # a tick in the overlay's Craft tab: sync it
             if self.sync is not None:
                 self.sync.craftplans_edited()
+        elif command == "craftplans-refresh":  # the overlay's Craft tab is open: website edits now
+            if self.sync is not None:
+                self.sync.craftplans_refresh()
         elif command == "live-log-on":         # the overlay's "Turn on live log"
             self.gamelog_switch.setChecked(True)
 

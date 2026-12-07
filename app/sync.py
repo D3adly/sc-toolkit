@@ -51,6 +51,7 @@ HANGAR_POLL_MS = 5 * 60_000           # website edits, while My Ships is open
 RETRY_MS = 2 * 60_000                 # after a failure
 CRAFT_DELAY_MS = 2_000                # after a build plan tick (here or in the overlay)
 CRAFT_POLL_MS = 5 * 60_000            # website edits to build plans
+CRAFT_FRESH_S = 20                    # the overlay's Craft tab asks at most this often (it polls 1/min)
 
 
 def _log(message: str) -> None:
@@ -374,6 +375,15 @@ class SyncController(QObject):
     def _on_hangar_edit(self) -> None:
         if self.enabled and hangar.active():
             self._hangar_timer.start()
+
+    def craftplans_refresh(self) -> None:
+        """The overlay's Craft tab is open: fetch website edits now (throttled)."""
+        import time
+
+        now = time.monotonic()
+        if self.enabled and now - getattr(self, "_craft_fresh_at", -CRAFT_FRESH_S) >= CRAFT_FRESH_S:
+            self._craft_fresh_at = now
+            self.request("craftplans")
 
     def craftplans_edited(self) -> None:
         """A plan changed here or in the overlay (its IPC): sync soon."""

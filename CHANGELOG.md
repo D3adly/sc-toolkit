@@ -16,7 +16,7 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 - The overlay switch warns when the game is in Fullscreen instead of Borderless.
 
 - Craft Plans, a new tool: make build plans from blueprints, see the raw ore to mine at your refinery yield and what each item needs, and tick it all off. Plans sync with sc-toolbox.com.
-- Build plans (Craft Plans): the overlay has a new Craft tab showing your tracked plans from sc-toolbox.com, with the ore to mine, materials to tick off and crafted pips. Ticks sync back to your account.
+- Build plans (Craft Plans): the overlay has a new Craft tab showing your tracked plans from sc-toolbox.com, with the ore to mine, materials to tick off and crafted pips. Ticks sync back to your account. With several tracked plans, pick one from a list (the band's "n PLANS ▾", or the drop-down on the vertical panel). A plan made on the website shows within a minute while the Craft tab is open.
 
 - **Org events are hidden for now.** The Events tool, its home tile and the overlay's next-op
   reminder are gone from the launcher, and it no longer checks sc-toolbox.com for events.

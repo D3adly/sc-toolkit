@@ -18,11 +18,12 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app import craftplans, ipc
 from app.theme import PALETTE
-from app.ui import kit
-from app.ui.overlay_band import BandColumn, Clickable, ROW_H, _BandBody, _bar, _big, _fixed, _row, fill
-from app.ui.overlay_panels import _ScrollPanel
+from app.ui.overlay_band import (BandColumn, Clickable, DropList, ROW_H, _BandBody, _bar, _big, _close_drop, _drop,
+                                 _fixed, _row, fill)
+from app.ui.overlay_panels import _ScrollPanel, _combo
 
 MAX_PIPS = 10            # more than this: "4 / 12" with − and +
+FRESH_MS = 60_000        # while the tab shows: ask the launcher for website edits this often
 
 
 # -- small parts ------------------------------------------------------------------------------
@@ -98,21 +99,33 @@ def _pips(item: dict, set_done) -> QWidget:
 
 # -- the vertical panel ---------------------------------------------------------------------
 class CraftPanel(_ScrollPanel):
-    """The tracked plan(s), to tick off. Several tracked: chips on top pick the one shown."""
+    """The tracked plan(s), to tick off. Several tracked: a drop-down on top picks the one shown
+    (a list, so 30 plans work as well as 2)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.plan_id: str | None = None
         v = self.layout_
-        self.picker = kit.Segmented([], None, compact=True)
-        self.picker.changed.connect(self._on_pick)
-        v.addWidget(self.picker, alignment=Qt.AlignLeft)
+        self.picker = _combo()
+        self.picker.activated.connect(lambda i: self._on_pick(self.picker.itemData(i)))
+        self.picker.hide()
+        v.addWidget(self.picker)
         self._add_scroll()
+        self._fresh = QTimer(self, interval=FRESH_MS, timeout=self._ask_fresh)
 
     # -- data ---------------------------------------------------------------------------
     def activate(self) -> None:
         craftplans.forget_cache()
         self._render()
+        self._ask_fresh()
+        self._fresh.start()
+
+    def _ask_fresh(self) -> None:
+        """A plan made or changed on the website shows within a minute, not at the next 5-min poll."""
+        if not self.isVisible() and self._fresh.isActive():
+            self._fresh.stop()
+            return
+        ipc.send(ipc.MAIN, "craftplans-refresh")
 
     def reload(self) -> None:
         """The launcher synced changes in (IPC craftplans-updated)."""
@@ -131,7 +144,6 @@ class CraftPanel(_ScrollPanel):
 
     def _on_pick(self, plan_id) -> None:
         if plan_id is None:
-            self.picker.set_value(self.plan_id)
             return
         self.plan_id = plan_id
         self._render()
@@ -172,7 +184,12 @@ class CraftPanel(_ScrollPanel):
     # -- drawing ----------------------------------------------------------------------------
     def _sync_picker(self) -> None:
         plans = self._plans()
-        self.picker.set_options([(p.id, p.name) for p in plans], self.plan_id)
+        self.picker.blockSignals(True)
+        self.picker.clear()
+        for p in plans:
+            self.picker.addItem(p.name, p.id)
+        self.picker.setCurrentIndex(max(0, self.picker.findData(self.plan_id)))
+        self.picker.blockSignals(False)
         self.picker.setVisible(len(plans) > 1)
 
     def _render(self) -> None:
@@ -185,8 +202,8 @@ class CraftPanel(_ScrollPanel):
         self._sync_picker()
         view = craftplans.view(plan)
         v = self._new_page()
-        title = QLabel(html.escape(plan.name), objectName="BandStrong")
-        v.addWidget(title)
+        if len(self._plans()) < 2:          # several: the drop-down above shows the name
+            v.addWidget(QLabel(html.escape(plan.name), objectName="BandStrong"))
         prog = QHBoxLayout()
         prog.setSpacing(10)
         for name, key, colour in (("MINE", "mine", PALETTE["hue_industry"]), ("REFINE", "refine", PALETTE["info"]),
@@ -261,10 +278,9 @@ class CraftBand(_BandBody, CraftPanel):
         plans = self._plans()
 
         v = self.c_plan.body()
-        name = _row((plan.name, "BandStrong"),
-                    _fixed(f"{plans.index(plan) + 1}/{len(plans)} ▸", "BandLink") if len(plans) > 1 else None,
-                    click=self._next_plan if len(plans) > 1 else None)
-        v.addWidget(name)
+        if len(plans) > 1:      # on the title line, like "+n more ▾": the list drops below the band
+            self.c_plan.set_more(f"{len(plans)} PLANS ▾", self._plan_drop)
+        v.addWidget(_row((plan.name, "BandStrong")))
         qty = sum(i["qty"] for i in plan.items)
         done = sum(i["done"] for i in plan.items)
         v.addWidget(_big(f"{done}/{qty}", "crafted"))
@@ -285,13 +301,21 @@ class CraftBand(_BandBody, CraftPanel):
         fill(self.c_craft, [(lambda line=line: self._item_row(line)) for line in todo], "CRAFT NEXT",
              "Everything crafted")
 
-    def _next_plan(self) -> None:
-        plans = self._plans()
-        if not plans:
-            return
-        ids = [p.id for p in plans]
-        i = ids.index(self.plan_id) if self.plan_id in ids else -1
-        self.plan_id = ids[(i + 1) % len(ids)]
+    def _plan_drop(self) -> None:
+        """Every tracked plan, the shown one marked; picking one shows it."""
+        drop = DropList("TRACKED PLANS")
+        for p in self._plans():
+            qty = sum(i["qty"] for i in p.items)
+            done = sum(i["done"] for i in p.items)
+            drop.rows.addWidget(_row((p.name, "BandStrong" if p.id == self.plan_id else "BandLine"),
+                                     _fixed(f"{done}/{qty} crafted", "BandMuted"),
+                                     click=lambda pid=p.id: self._pick_plan(pid), selected=p.id == self.plan_id))
+        drop.rows.addStretch(1)
+        _drop(self.c_plan, drop, drop.want_height())
+
+    def _pick_plan(self, plan_id: str) -> None:
+        self.plan_id = plan_id
+        _close_drop(self)
         self._render()
 
     def summary(self) -> str:

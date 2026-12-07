@@ -41,7 +41,9 @@ class TitleBar(QWidget):
         layout.setContentsMargins(14, 0, 8, 0)
         layout.setSpacing(4)
 
-        layout.addWidget(_shadow(QLabel("SC-TOOLBOX")))
+        layout.addWidget(_shadow(QLabel("UPLINK")))
+        layout.addSpacing(4)
+        layout.addWidget(_shadow(QLabel("by sc-toolbox.com", objectName="TitleBy")))
         layout.addSpacing(6)
         self.version_btn = QPushButton(objectName="TitleVersion")
         self.version_btn.setCursor(Qt.PointingHandCursor)
@@ -101,7 +103,7 @@ class TitleBar(QWidget):
         self.version_btn.setText(f"v{__version__} · what's new" if unseen else f"v{__version__}")
         self.version_btn.setProperty("unseen", unseen)
         self.version_btn.style().polish(self.version_btn)
-        self.version_btn.setToolTip("What's new in SC-Toolbox")
+        self.version_btn.setToolTip("What's new in Uplink")
 
     def set_account(self, status: str, name: str = "", offline: bool = False, avatar_url: str | None = None) -> None:
         """Mirrors the online account: hidden when off, "Sign in" when signed out, else your
@@ -162,7 +164,7 @@ class TitleBar(QWidget):
         self.update_btn.setVisible(version is not None)
         if version:
             self.update_btn.setText(f"Update to v{version}")
-            self.update_btn.setToolTip(f"SC-Toolbox {version} is available: see what's new and install it")
+            self.update_btn.setToolTip(f"Uplink {version} is available: see what's new and install it")
 
     def _minimize(self):
         window = self.window()

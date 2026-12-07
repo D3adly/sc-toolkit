@@ -1,7 +1,7 @@
 """Process presence: the check that refuses to restore/launch into an
 already-running game, and GameWatcher, which follows whether the RSI
 Launcher and the game are running (for the launcher's state light),
-whoever started them and whenever SC-Toolbox itself was started.
+whoever started them and whenever Uplink itself was started.
 """
 
 from __future__ import annotations

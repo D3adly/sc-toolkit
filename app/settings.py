@@ -34,7 +34,7 @@ class Settings:
     overlay_scale: str = ""                      # overlay text and controls, %: "" = automatic (by screen)
     gamelog_live_enabled: bool = False           # follow Game.log while playing (app.gamelog)
     sync_enabled: bool = False                   # Sync online (app.sync): needs the live log and a sign-in
-    update_check: bool = True                    # look for a new SC-Toolbox once a day (app.updater)
+    update_check: bool = True                    # look for a new Uplink once a day (app.updater)
     update_prereleases: bool = False             # include beta versions
     changelog_seen: str = ""                     # version whose What's new was last opened
     channel_dirs: str = ""                       # JSON {channel: folder}: every installed channel (may differ in root)

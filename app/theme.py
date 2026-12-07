@@ -133,6 +133,13 @@ QWidget {{
     background: transparent;
 }}
 
+#TitleBar QLabel#TitleBy {{
+    color: {text_muted};
+    font-weight: 500;
+    letter-spacing: 0.5px;
+    font-size: 11px;
+}}
+
 #TitleVersion, #TitleUpdate {{
     background: transparent;
     border: none;
@@ -754,6 +761,10 @@ QFrame#Divider {{
 }}
 #SettingsBad {{
     color: {danger};
+    font-size: 11px;
+}}
+#SettingsWarn {{
+    color: {warning};
     font-size: 11px;
 }}
 #ActionList::indicator {{

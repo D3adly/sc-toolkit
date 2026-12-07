@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import __version__, channel as channel_mod, datahub, hotkeys, portal, settings
+from app import __version__, channel as channel_mod, datahub, hotkeys, keyclash, portal, settings
 from app.account_controller import AccountState, controller as account_controller
 from app.overlay_host import OVERLAY_SCALES, auto_overlay_scale
 from app.settings import Settings
@@ -76,10 +76,11 @@ class _PathRow:
     def set_value(self, text: str) -> None:
         self.edit.setText(text)
 
-    def set_status(self, ok: bool | None, text: str) -> None:
-        """ok=True green check, False red cross, None neutral."""
-        mark = {True: "✓ ", False: "✗ ", None: ""}[ok]
-        self.status.setObjectName({True: "SettingsOk", False: "SettingsBad", None: "InspectorHint"}[ok])
+    def set_status(self, ok: bool | str | None, text: str) -> None:
+        """ok=True green check, False red cross, "warn" orange (saves anyway), None neutral."""
+        mark = {True: "✓ ", False: "✗ ", "warn": "⚠ ", None: ""}[ok]
+        self.status.setObjectName({True: "SettingsOk", False: "SettingsBad", "warn": "SettingsWarn",
+                                   None: "InspectorHint"}[ok])
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
         self.status.setText(mark + text)
@@ -142,6 +143,7 @@ _round_pixmap = round_pixmap
 
 class SettingsView(kit.ToolPage):
     saved = Signal()
+    _clashes_loaded = Signal()
     open_overlay_requested = Signal()
     sync_toggled = Signal(bool)
     logs_owner_changed = Signal()
@@ -222,11 +224,11 @@ class SettingsView(kit.ToolPage):
         self.rsi_log = _PathRow(
             grid, 4, "RSI Launcher log (optional)",
             "The RSI Launcher's logs\\log.log (in %APPDATA%\\rsilauncher on Windows, in the Wine prefix's "
-            "user folder on Linux). SC-Toolbox watches it to notice game updates: while one runs, the "
+            "user folder on Linux). Uplink watches it to notice game updates: while one runs, the "
             "tools keep the previous version's data; when it's done, they switch to the new one."
             if WINDOWS else
             "The RSI Launcher's logs/log.log, in the Wine prefix: drive_c/users/<you>/AppData/Roaming/"
-            "rsilauncher. SC-Toolbox watches it to notice game updates: while one runs, the tools keep the "
+            "rsilauncher. Uplink watches it to notice game updates: while one runs, the tools keep the "
             "previous version's data; when it's done, they switch to the new one.",
             folder=False, file_filter="Log (*.log);;All files (*)", on_change=self._validate,
         )
@@ -310,7 +312,7 @@ class SettingsView(kit.ToolPage):
         self.update_prereleases = Switch()
         for row, (title, switch, hint) in enumerate((
             ("Check for updates", self.update_check,
-             "Once a day, SC-Toolbox asks GitHub whether there's a new version. When there is, an "
+             "Once a day, Uplink asks GitHub whether there's a new version. When there is, an "
              "Update button shows next to the version at the top; nothing is installed until you click it."),
             ("Include beta versions", self.update_prereleases,
              "Also offer test versions (pre-releases), which get new features first but may have bugs."),
@@ -328,7 +330,7 @@ class SettingsView(kit.ToolPage):
         dv.setSpacing(8)
         dv.addWidget(QLabel("GAME & WEB DATA", objectName="SectionLabel"))
         data_note = QLabel(
-            "SC-Toolbox reads the game files once per game version and keeps what the tools need; "
+            "Uplink reads the game files once per game version and keeps what the tools need; "
             "it downloads the ship list weekly and the salvage spreadsheet and UEX prices at most "
             "once a day. All of this happens by itself. If something looks wrong or failed, "
             "Refresh data reads the game files again now and downloads whatever is due.",
@@ -370,7 +372,7 @@ class SettingsView(kit.ToolPage):
         outer.addLayout(row, stretch=1)
 
         about = QLabel(
-            f"SC-Toolbox v{__version__} · GPL-3.0 · "
+            f"Uplink v{__version__} by sc-toolbox.com · GPL-3.0 · "
             f"<a style='color:{PALETTE['info']}' href='https://github.com/D3adly/sc-toolkit'>"
             "github.com/D3adly/sc-toolkit</a> · "
             f"<a style='color:{PALETTE['info']}' href='https://sc-toolbox.com/safety'>Is it safe?</a>",
@@ -451,7 +453,7 @@ class SettingsView(kit.ToolPage):
         self.sync_widgets = (self.sync_title, self.sync_switch, self.sync_note)
 
         note = QLabel(
-            "Optional. Signing in links the launcher to your SC-Toolbox account (Sync online: your "
+            "Optional. Signing in links the launcher to your sc-toolbox.com account (Sync online: your "
             "stats, ships and blueprints). You sign in with Discord in your browser; the launcher never sees a "
             "password, and keeps the sign-in in your system's password store. Everything else works "
             "without an account.",
@@ -562,12 +564,13 @@ class SettingsView(kit.ToolPage):
             row.set_value(value)
         for field, row in self.hotkey_rows.items():
             row.set_value(getattr(s, field))
+        self._load_clashes()
         self.update_check.setChecked(s.update_check)
         self.update_prereleases.setChecked(s.update_prereleases)
         self.overlay_scale.setItemText(0, f"Automatic ({auto_overlay_scale()} % on this screen)")
         self.overlay_scale.setCurrentIndex(max(0, self.overlay_scale.findData(s.overlay_scale)))
         if first_run:
-            self.intro.show_text("Welcome! Point SC-Toolbox at your Star Citizen install to get started. "
+            self.intro.show_text("Welcome! Point Uplink at your Star Citizen install to get started. "
                                  "Try <b>Auto-detect</b> first: it checks the usual install locations.", "info")
         else:
             self.intro.hide()
@@ -611,6 +614,18 @@ class SettingsView(kit.ToolPage):
         self.refresh_data_btn.setEnabled(True)
         self.data_result.setText(summary)
 
+    def _load_clashes(self) -> None:
+        """The game's keyboard binds, for the hotkeys' clash warning (reads Data.p4k once per patch,
+        and the player's actionmaps.xml each time Settings opens)."""
+        import threading
+
+        if not hasattr(self, "_clash_hooked"):
+            self._clash_hooked = True
+            self._clashes_loaded.connect(self._validate)
+        keyclash.forget()
+        threading.Thread(target=lambda: (keyclash.load(), self._clashes_loaded.emit()), daemon=True,
+                         name="keyclash").start()
+
     def _validate(self) -> None:
         live_err = settings.validate_live_dir(self.live.value)
         if live_err:
@@ -638,7 +653,7 @@ class SettingsView(kit.ToolPage):
             self.rsi_log.edit.setPlaceholderText(found)
             self.rsi_log.set_status(True if found else None,
                                     "Found automatically (leave empty to keep detecting it)" if found else
-                                    "Not found: game updates are noticed when SC-Toolbox or the game starts")
+                                    "Not found: game updates are noticed when Uplink or the game starts")
         else:
             err = settings.validate_file(self.rsi_log.value)
             self.rsi_log.set_status(False if err else True, err or "Found: game updates are noticed as they happen")
@@ -666,8 +681,12 @@ class SettingsView(kit.ToolPage):
             if combo in seen:
                 row.set_status(False, "Already used for the other hotkey")
                 hotkeys_ok = False
+            elif clash := keyclash.clashes(combo):
+                more = f" and {len(clash) - 2} more" if len(clash) > 2 else ""
+                row.set_status("warn", f"Star Citizen also uses {combo} for: {', '.join(clash[:2])}{more}. "
+                                       "While Uplink runs, the game won't get this key: pick another one, or rebind it in the game.")
             else:
-                row.set_status(True, "OK")
+                row.set_status(True, "OK" if keyclash.loaded() is not None else "OK (checking the game's keys…)")
             seen[combo] = field
 
         # The game folder is the one thing nothing works without.

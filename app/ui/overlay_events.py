@@ -56,7 +56,7 @@ class EventReminder(QFrame):
         self.details.setWordWrap(True)
         self.details.hide()
         v.addWidget(self.details)
-        self.open_btn = QPushButton("Open in SC-Toolbox", objectName="OverlayMenuItem")
+        self.open_btn = QPushButton("Open in Uplink", objectName="OverlayMenuItem")
         self.open_btn.setCursor(Qt.PointingHandCursor)
         self.open_btn.clicked.connect(lambda: self.op and ipc.send(ipc.MAIN, f"events:{self.op['id']}"))
         self.open_btn.hide()

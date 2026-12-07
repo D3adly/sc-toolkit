@@ -1,4 +1,4 @@
-"""Signing in to the SC-Toolbox online service, and calling its API.
+"""Signing in to the sc-toolbox.com online service, and calling its API.
 
 The launcher is an OAuth 2 *public* client (it's open source, so it can't keep a secret):
 authorization code + PKCE (S256) through the system browser, with the code handed back on a
@@ -214,7 +214,7 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, _b64url(hashlib.sha256(verifier.encode()).digest())
 
 
-_DONE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SC-Toolbox</title>
+_DONE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Uplink</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1215;color:#f3ede2;
 font:16px/1.5 Inter,'Segoe UI',system-ui,sans-serif">
@@ -248,7 +248,7 @@ class LoopbackReceiver:
                 error = query.get("error", [None])[0]
                 if code:
                     page = _DONE_PAGE.format(color="#e3a33b", title="You're signed in",
-                                             text="You can close this tab and go back to SC-Toolbox.")
+                                             text="You can close this tab and go back to Uplink.")
                 else:
                     page = _DONE_PAGE.format(color="#e26a55", title="Sign-in cancelled",
                                              text="Nothing was changed. You can close this tab.")
@@ -378,7 +378,7 @@ class Session:
             if status == 401:
                 raise SignedOut("Your sign-in has expired. Sign in again.")
             if status == 403 and data.get("code") == "insufficient_scope":
-                raise InsufficientScope("Sign in again to give SC-Toolbox the permission for this.")
+                raise InsufficientScope("Sign in again to give Uplink the permission for this.")
             if status >= 400:
                 raise PortalError(data.get("detail") or data.get("error") or f"Request failed ({status}).",
                                   str(data.get("code") or ""), data)

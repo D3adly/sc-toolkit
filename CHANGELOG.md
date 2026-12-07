@@ -4,6 +4,9 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
+- **The launcher is now called Uplink** (by sc-toolbox.com). Same app, same settings, same account: only the name changed. Updates keep working as before.
+- **Overlay hotkeys vs. the game's keys:** Settings now warns when Star Citizen already uses an overlay hotkey (from the game's defaults and your own rebinds), and names the game action that loses the key while Uplink runs.
+
 - Missions show their aUEC pay: the fixed amount, or the game's own calculation from the mission's time and difficulty (most missions). New "aUEC" sort; the overlay's mission cards show it too.
 - **Mission Database, redesigned** to match sc-toolbox.com: one filter bar with the kind of mission (Combat, Hauling, Mining & salvage…, with counts) and dropdowns (Contractor & rank, System, Rewards, More) that never scroll inside; cards or a sortable table (with each mission's system). A card shows the contractor, aUEC, rep and blueprints you have / in the pools. Clicking a mission opens its page on a card, with "← All missions" at its top left like My Ships' pages (Esc works too): blueprint pools with the ones you have ticked, pay (and the same mission's pay at other ranks, partial-pay bands, buy-in), how to take it (rank, the chain's earlier missions, cooldowns, what happens if you abandon or fail it, party size) and the work (enemies per stage, cargo, steps, difficulty), then the briefing.
 - 386 older missions are in the Mission Database now (mostly Covalex hauling, with fixed pay), and the titles and texts are the game's own, also with a community localization (StarStrings) installed. Salvage claims show their buy-in as negative aUEC.

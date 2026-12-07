@@ -1,4 +1,4 @@
-"""Compact layouts of SC-Toolbox's tools for the in-game overlay: the same
+"""Compact layouts of Uplink's tools for the in-game overlay: the same
 data code as the full views (app.maps / app.mining / app.salvage) and the
 same components (app.ui.kit, the views' own cards and rows in their compact
 mode), only narrower. The overlay has no tooltips, so what the launcher
@@ -172,7 +172,7 @@ def _cached_game(name: str, root):
         if data is not None:
             return data
         time.sleep(30)
-    raise RuntimeError("SC-Toolbox hasn't finished reading the game files yet. Keep it open and try again.")
+    raise RuntimeError("Uplink hasn't finished reading the game files yet. Keep it open and try again.")
 
 
 class _Task(QObject):
@@ -333,7 +333,7 @@ class _FollowMixin:
     def _update_follow_line(self) -> None:
         f = self._feed()
         if f.state == "disabled":
-            text = f"<span style='color:{PALETTE['text_muted']}'>Turn on LIVE LOG in SC-Toolbox to follow your game</span>"
+            text = f"<span style='color:{PALETTE['text_muted']}'>Turn on LIVE LOG in Uplink to follow your game</span>"
         elif f.state in ("off", "waiting") and not f.tracker.session:
             text = f"<span style='color:{PALETTE['text_muted']}'>Following your game once Star Citizen runs</span>"
         else:

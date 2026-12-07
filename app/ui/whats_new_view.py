@@ -47,7 +47,7 @@ class WhatsNewView(kit.ToolPage):
     install_requested = Signal()
 
     def __init__(self, parent=None):
-        super().__init__("launch", "What's new", f"Changes in each SC-Toolbox version (you have v{__version__})",
+        super().__init__("launch", "What's new", f"Changes in each Uplink version (you have v{__version__})",
                          filters=False, parent=parent)
         self.result.hide()
         body = QWidget()
@@ -107,7 +107,7 @@ class WhatsNewView(kit.ToolPage):
         if release is None:
             return
         beta = "  (beta)" if release.prerelease else ""
-        self.update_title.setText(f"SC-TOOLBOX {release.version} IS AVAILABLE{beta}")
+        self.update_title.setText(f"UPLINK {release.version} IS AVAILABLE{beta}")
         _set_markdown(self.update_notes, release.notes or "No release notes.")
         self._page_url = release.page_url
         can_install = updater.install_target() is not None and bool(release.asset_url)

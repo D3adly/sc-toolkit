@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=SC-Toolbox
+Name=Uplink
+GenericName=Star Citizen companion (sc-toolbox.com)
 Comment=Star Citizen companion launcher and toolkit
 Exec=SC-Toolkit
 Icon=sc-toolkit

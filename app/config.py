@@ -10,7 +10,7 @@ from pathlib import Path
 import platformdirs
 
 APP_NAME = "sc-toolkit"
-DISPLAY_NAME = "SC-Toolbox"
+DISPLAY_NAME = "Uplink"
 USER_AGENT = "sc-toolkit"
 # Org events (agenda, sign-ups, the overlay reminder): hidden for now; the code stays.
 ORG_EVENTS = False

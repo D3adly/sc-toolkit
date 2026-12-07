@@ -1,6 +1,6 @@
-# SC-Toolkit
+# Uplink by sc-toolbox.com
 
-**A Star Citizen companion launcher and toolkit for Windows and Linux.**
+**Uplink: a Star Citizen companion launcher with an in-game overlay, for Windows and Linux.** Part of [sc-toolbox.com](https://sc-toolbox.com).
 
 > [!IMPORTANT]
 > **Unofficial fan project, not affiliated with Cloud Imperium Games.**
@@ -101,7 +101,7 @@ it adds a few tools that read their data straight from your own game files.
   your hangar stays on your PC (`hangar.json` in the app's data folder).
 - **Live log reader** (the **LIVE LOG** switch in the left panel, off by default). While you play, it
   follows the current session's `Game.log`, from the moment the game started, even if
-  SC-Toolkit was opened later. It feeds the overlay's Missions and Session tabs. It
+  Uplink was opened later. It feeds the overlay's Missions and Session tabs. It
   only reads the log: nothing is sent anywhere.
 - **In-game overlay:** Missions, Session, Maps, Mining and Salvage panels on top of
   the game (see [below](#in-game-overlay)).
@@ -116,9 +116,9 @@ per game patch and cached, so it's always current and works offline.
 ## Online account (optional)
 
 **Sign in** at the top right of the launcher (next to ⚙), or **Settings → Online account**, links the
-launcher to your SC-Toolkit account, for the online features (Sync online: your stats, ships and blueprints). It opens your
+launcher to your sc-toolbox.com account, for the online features (Sync online: your stats, ships and blueprints). It opens your
 browser; you sign in there and approve
-SC-Toolkit, and the browser hands the sign-in back to the launcher on this computer only.
+Uplink, and the browser hands the sign-in back to the launcher on this computer only.
 
 - The launcher never sees your Discord or RSI password.
 - The sign-in is kept in your system's password store (Windows Credential Manager, or the Secret
@@ -192,7 +192,7 @@ picks by your screen).
   overlays can draw over exclusive fullscreen.
 - **Anti-cheat safe:** the overlay is an ordinary separate window. It never touches the
   game process (no injection, no hooks), so Easy Anti-Cheat has nothing to object to.
-- **Linux, KDE Plasma:** the hotkeys are KDE global shortcuts (listed under *SC-Toolkit*
+- **Linux, KDE Plasma:** the hotkeys are KDE global shortcuts (listed under *Uplink*
   in System Settings → Shortcuts), so they work whether the game runs through Wine's
   Wayland driver or XWayland. On Wayland the overlay is a layer-shell surface (the
   AppImage brings its own LayerShellQt): KWin keeps it above the game, and clicking it
@@ -216,7 +216,7 @@ Get the latest build for your platform from the
 
 Nothing else needs to be installed: Python, Qt and every library are bundled.
 
-**Updates:** SC-Toolkit checks for a new version once a day. When there is one, an
+**Updates:** Uplink checks for a new version once a day. When there is one, an
 *Update* button appears next to the version at the top; it shows what's new and
 installs the update with one click (it downloads the whole file, checks it against
 GitHub's checksum, replaces the old one and restarts). Nothing is installed unless
@@ -249,11 +249,11 @@ install locations. Otherwise set:
 | **Launch script** | Windows: `RSI Launcher.exe`. Linux: the script that starts the RSI Launcher, i.e. `sc-launch.sh` in your Wine prefix for LUG Helper installs. |
 | **GameGlass** *(optional)* | The GameGlass executable, if you use it. |
 | **Backup folder** *(optional)* | Where backups and binding profiles go. The default is the app's data folder. |
-| **RSI Launcher log** *(optional, auto-detected)* | The RSI Launcher's `logs/log.log`: `%APPDATA%\rsilauncher\logs\log.log` on Windows, `…/drive_c/users/<you>/AppData/Roaming/rsilauncher/logs/log.log` in the Wine prefix on Linux. SC-Toolkit watches it to notice game updates as they happen. |
+| **RSI Launcher log** *(optional, auto-detected)* | The RSI Launcher's `logs/log.log`: `%APPDATA%\rsilauncher\logs\log.log` on Windows, `…/drive_c/users/<you>/AppData/Roaming/rsilauncher/logs/log.log` in the Wine prefix on Linux. Uplink watches it to notice game updates as they happen. |
 
-**Game updates:** SC-Toolkit reads the game files once per game version, in the
+**Game updates:** Uplink reads the game files once per game version, in the
 background, and its tools only use that cached data. While the RSI Launcher installs
-an update, the tools keep the previous version's data; when the update is done, SC-Toolkit
+an update, the tools keep the previous version's data; when the update is done, Uplink
 reads the new files (about 20 seconds) and the tools switch over. No restart needed.
 
 Your settings, backups and cached data live in your user profile, not next to the
@@ -355,7 +355,7 @@ respective owners and are **not** covered by it:
 - Link-button icons are the logos of the linked sites (RSI, SCMDB, Erkul, UEX Corp,
   GameGlass, SC Maps, StarStrings) and belong to those projects.
 - Joystick photos are not included: they are the manufacturer's copyrighted product
-  photos, so SC-Toolkit downloads them from the manufacturer's site the first time the
+  photos, so Uplink downloads them from the manufacturer's site the first time the
   bindings view needs them instead of redistributing them.
 
 ## Disclaimer

@@ -413,7 +413,7 @@ class MainWindow(QMainWindow):
 
     def _on_game_update_stopped(self, channel: str) -> None:
         # Cancelled or paused: the files may be half updated, so keep the
-        # previous data; the next start of SC-Toolbox or the game checks again.
+        # previous data; the next start of Uplink or the game checks again.
         datahub.hub().set_updating(channel, None)
         self._on_data_status(f"The {channel} update stopped: the tools keep the previous version's data.",
                              sticky=True)
@@ -490,7 +490,7 @@ class MainWindow(QMainWindow):
     def _install_update(self) -> None:
         view = self.whats_new_view
         if self.controller.busy:
-            view.set_install_state("Finish the game session first: SC-Toolbox backs up your keybinds "
+            view.set_install_state("Finish the game session first: Uplink backs up your keybinds "
                                    "when the game closes.", False)
             return
         if osutil.is_game_running():
@@ -512,7 +512,7 @@ class MainWindow(QMainWindow):
             updater.restart(target)
         except OSError as exc:
             self.whats_new_view.set_install_state(
-                f"Installed. Couldn't restart it ({exc}): close SC-Toolbox and start it again.", False)
+                f"Installed. Couldn't restart it ({exc}): close Uplink and start it again.", False)
             return
         self.whats_new_view.set_install_state("Installed. Restarting…", True)
         QTimer.singleShot(300, QApplication.instance().quit)
@@ -840,7 +840,7 @@ class MainWindow(QMainWindow):
             self.config_help.setText(
                 f"⚠ Overwrites your current in-game keybinds and game settings with this "
                 f"{kind} before launching. Changes made while the game was started without "
-                f"SC-Toolbox (not yet backed up) will be lost."
+                f"Uplink (not yet backed up) will be lost."
             )
         self.config_help.style().unpolish(self.config_help)
         self.config_help.style().polish(self.config_help)
@@ -874,7 +874,7 @@ class MainWindow(QMainWindow):
         self._sync_start_button(state)
 
     def _sync_start_button(self, state: str | None) -> None:
-        """Game or RSI Launcher started outside SC-Toolbox (or before it):
+        """Game or RSI Launcher started outside Uplink (or before it):
         START can't launch now, and says why."""
         if self.controller.busy or self._mode != "start":
             return
@@ -883,7 +883,7 @@ class MainWindow(QMainWindow):
         self.start_btn.setText({process.GAME: "IN GAME", process.LAUNCHER: "LAUNCHER OPEN"}.get(state, "START"))
         self.start_btn.setToolTip("Star Citizen is running" if state == process.GAME else
                                   "The RSI Launcher is open: start the game from it, or close it to "
-                                  "launch with SC-Toolbox" if state == process.LAUNCHER else "")
+                                  "launch with Uplink" if state == process.LAUNCHER else "")
 
     def _set_start_enabled(self, enabled: bool) -> None:
         self.start_btn.setEnabled(enabled and self.channel is not None)
@@ -1043,7 +1043,7 @@ class MainWindow(QMainWindow):
         self._update_gamelog_hint()
         return box
 
-    # -- middle: SC-Toolbox's own tools ---------------------------------------
+    # -- middle: Uplink's own tools ---------------------------------------
     def _build_tools_panel(self) -> QWidget:
         # No panel behind this column: each tile carries its own glass, so the
         # wallpaper shows through around and below them.

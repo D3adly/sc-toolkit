@@ -10,6 +10,8 @@ salvage), overlay_bar, overlay_min; the horizontal band: overlay_h_<tool>,
 overlay_h_folded, overlay_h_drop (a list open), overlay_h_menu, overlay_h_up
 (at the bottom, a list open upwards), overlay_h_narrow, overlay_h_compact,
 overlay_h_tall; none = all. The offscreen screen is 2560×1440.
+SCREENS_IDLE=1 shows the launcher as if the game weren't running (START, READY); SCREENS_WAIT
+sets the seconds each launcher screen gets to load (default 4).
 SCREENS_REPLAY=1 fills the overlay's live tabs (Missions, Session) from your
 latest Game.log, as if that session were running.
 """
@@ -23,11 +25,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LAUNCHER = ["home", "salvage", "mining", "stats", "hangar", "maps", "missions", "bindings", "settings",
+LAUNCHER = ["home", "salvage", "mining", "stats", "hangar", "craft", "maps", "missions", "bindings", "settings",
             "whatsnew"]
 OVERLAY = ["overlay_missions", "overlay_session", "overlay_maps", "overlay_mining", "overlay_salvage",
            "overlay_bar", "overlay_min"]
-BAND = [f"overlay_h_{t}" for t in ("missions", "session", "mining", "salvage", "maps")] + [
+BAND = [f"overlay_h_{t}" for t in ("missions", "session", "mining", "salvage", "maps", "craft")] + [
     "overlay_h_folded", "overlay_h_drop", "overlay_h_menu", "overlay_h_up", "overlay_h_narrow",
     "overlay_h_compact", "overlay_h_tall", "overlay_h_drawer", "overlay_h_salvage_ship", "overlay_h_mining_all",
     "overlay_h_missions_all"]
@@ -87,6 +89,11 @@ def main() -> int:
     from app.theme import build_stylesheet
 
     app.setStyleSheet(build_stylesheet())
+    if os.environ.get("SCREENS_IDLE"):
+        from app import osutil, process
+
+        process.state_of = lambda _found: process.READY
+        osutil.is_game_running = process.is_game_running = lambda *a, **k: False
 
     def settle(seconds: float) -> None:
         end = time.time() + seconds
@@ -103,7 +110,7 @@ def main() -> int:
         settle(1.0)
         for name in [n for n in LAUNCHER if n in wanted]:
             win.show_tool(name) if name != "home" else win.show_tool("launch")
-            settle(4.0 if name != "home" else 1.5)
+            settle(float(os.environ.get("SCREENS_WAIT", 4)) if name != "home" else 1.5)
             win.grab().save(str(out / f"{name}.png"))
             print("saved", name, flush=True)
     if any(n in OVERLAY for n in wanted):

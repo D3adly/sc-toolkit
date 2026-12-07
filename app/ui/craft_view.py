@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from app import craftplans
@@ -102,6 +102,42 @@ def _column(title: str, sub: str, pct: int, colour: str) -> tuple[QFrame, QVBoxL
     v.addLayout(head)
     v.addSpacing(8)
     return col, v
+
+
+class _Head(QFrame):
+    """The plan's title with its actions beside it, or under it when the pane is too narrow for one line
+    (the window's minimum width): its minimum width is the two-line one, so it never widens the page."""
+
+    def __init__(self):
+        super().__init__(objectName="Panel")
+        self.box = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self.box.setContentsMargins(14, 10, 14, 10)
+        self.box.setSpacing(10)
+        self.top = QHBoxLayout()
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(10)
+        self.box.addLayout(self.top, stretch=1)
+        self.box.addLayout(self.actions)
+
+    def _one_line(self) -> int:
+        m = self.box.contentsMargins()
+        return (self.top.sizeHint().width() + self.actions.sizeHint().width() + self.box.spacing()
+                + m.left() + m.right())
+
+    def minimumSizeHint(self) -> QSize:
+        m = self.box.contentsMargins()
+        width = max(self.top.minimumSize().width(), self.actions.sizeHint().width()) + m.left() + m.right()
+        return QSize(width, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        wanted = QBoxLayout.LeftToRight if event.size().width() >= self._one_line() else QBoxLayout.TopToBottom
+        if self.box.direction() != wanted:
+            self.box.setDirection(wanted)
+            if wanted == QBoxLayout.TopToBottom:
+                self.actions.insertStretch(0, 1)
+            else:
+                self.actions.takeAt(0)
+        super().resizeEvent(event)
 
 
 class CraftView(kit.ToolPage):
@@ -272,15 +308,15 @@ class CraftView(kit.ToolPage):
         return b
 
     def _head(self, plan: craftplans.Plan) -> QWidget:
-        w = kit.panel()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(14, 10, 14, 10)
-        h.setSpacing(10)
+        w = _Head()
         t = QVBoxLayout()
         t.setSpacing(0)
         t.addWidget(kit.caps(f"Build plan · {STATE_TITLES[plan.state]}"))
-        t.addWidget(kit.label(plan.name, "PageTitle"))
-        h.addLayout(t, stretch=1)
+        title = kit.label(plan.name, "PageTitle")
+        title.setMinimumWidth(1)
+        t.addWidget(title)
+        w.top.addLayout(t, stretch=1)
+        h = w.actions
         h.addWidget(kit.caps("Refinery yield"))
         yields = kit.Dropdown(marks=False)
         for y in YIELDS:
@@ -335,9 +371,13 @@ class CraftView(kit.ToolPage):
         for r in view["refine"]:
             row = _Row()
             name = kit.label(r["name"], "MutedText" if r["have"] >= r["scu"] else "BodyText")
-            name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            name.setMinimumWidth(name.sizeHint().width())   # a narrow column shrinks the bar, not the name
             row.h.addWidget(name, stretch=1)
-            row.h.addWidget(kit.Bar(min(1.0, r["have"] / r["scu"]) if r["scu"] else 0, PALETTE["info"], 50, 5))
+            bar = kit.Bar(min(1.0, r["have"] / r["scu"]) if r["scu"] else 0, PALETTE["info"], 50, 5)
+            bar.setMinimumWidth(12)
+            bar.setMaximumWidth(50)
+            bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            row.h.addWidget(bar, stretch=1)
             row.h.addWidget(kit.label(craftplans.scu(r["scu"]), "MutedText"))
             rv.addWidget(row)
         rv.addWidget(kit.label("Fills as you tick materials under each item.", "MutedText", wrap=True))
@@ -358,10 +398,10 @@ class CraftView(kit.ToolPage):
         check.clicked.connect(slot)
         row.h.addWidget(check)
         lbl = kit.label(name, "MutedText" if on else "BodyText")
-        lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         f = lbl.font()
         f.setStrikeOut(on)
         lbl.setFont(f)
+        lbl.setMinimumWidth(lbl.sizeHint().width())
         if colour and not on:
             lbl.setStyleSheet(f"color: {colour};")
         row.h.addWidget(lbl, stretch=1)

@@ -2,6 +2,10 @@
 
 What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The newest version is at the top.
 
+## Unreleased
+
+- Craft Plans fits the smallest window: the plan's buttons move under its name instead of pushing the Craft column off screen, and ore and material names are never cut short.
+
 ## 0.9.0 (2026-12-07)
 
 - **The launcher is now called Uplink** (by sc-toolbox.com). Same app, same settings, same account: only the name changed. Updates keep working as before.

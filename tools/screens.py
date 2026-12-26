@@ -12,6 +12,7 @@ overlay_h_folded, overlay_h_drop (a list open), overlay_h_menu, overlay_h_up
 overlay_h_tall; none = all. The offscreen screen is 2560×1440.
 SCREENS_IDLE=1 shows the launcher as if the game weren't running (START, READY); SCREENS_WAIT
 sets the seconds each launcher screen gets to load (default 4).
+SCREENS_SEARCH="text" also saves missions_search / _table / _detail (the first match's page).
 SCREENS_REPLAY=1 fills the overlay's live tabs (Missions, Session) from your
 latest Game.log, as if that session were running.
 """
@@ -113,6 +114,22 @@ def main() -> int:
             settle(float(os.environ.get("SCREENS_WAIT", 4)) if name != "home" else 1.5)
             win.grab().save(str(out / f"{name}.png"))
             print("saved", name, flush=True)
+            view = win._view(name) if name != "home" else None
+            if os.environ.get("SCREENS_SEARCH") and name == "missions" and view is not None:
+                view.focus_on(os.environ["SCREENS_SEARCH"])
+                settle(1.0)
+                win.grab().save(str(out / f"{name}_search.png"))
+                view.view_mode.set_value("table")
+                view._render()
+                settle(1.0)
+                win.grab().save(str(out / f"{name}_table.png"))
+                view.view_mode.set_value("cards")
+                view._render()
+                if view._visible()[0]:
+                    view._open_detail(view._visible()[0][0])
+                    settle(1.0)
+                    win.grab().save(str(out / f"{name}_detail.png"))
+                print("saved", name, "search", flush=True)
     if any(n in OVERLAY for n in wanted):
         from app.ui import overlay
 

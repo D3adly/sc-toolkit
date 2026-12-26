@@ -4,6 +4,20 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
+- **Game data feed (5.0).** Star Citizen 5.0 can send live data from the game itself to apps on
+  your PC: an official option of the game, nothing is read from its memory. The new GAME DATA FEED
+  switch under IN GAME turns it on in the game's user.cfg (it starts with the next game launch)
+  and shows whether it's connected. While it is, the overlay's Session follows where you are,
+  your ship, quantum travel, deaths and jurisdiction from the game directly instead of Game.log,
+  and its recent moments show your aUEC balance going up and down and CrimeStat changes. The
+  live log still brings contracts, payouts and blueprints.
+- **Guild ranks on missions (5.0).** 5.0 groups contractors into guilds (United Resource Workers,
+  Mercenary Guild, Interstellar Transport Guild, Academy of Science), and their career-board
+  missions need a rank in the guild as well as with the contractor. The Missions tool shows both
+  ranks on each card and in the details, says how much rep a mission pays to the contractor and
+  to its guild, can filter by guild and sort by guild rep. The overlay's mission details show the
+  guild rank and the guild rep too. Missions whose rep the game works out when it offers them say
+  "Varies" instead of showing no rep.
 - Craft Plans fits the smallest window: the plan's buttons move under its name instead of pushing the Craft column off screen, and ore and material names are never cut short.
 - **Mission item rewards:** missions that pay items (scrip, Battaglia's gear, Wikelo's armour, weapons and ships) list them on their card, in a new Items column (the list in its tooltip, sortable) and on the mission's page, where a ship or a craftable item links to its page on sc-toolbox.com. Search finds missions by the items they pay and the items they ask for.
 - **Wikelo wants:** a Wikelo mission's page lists every item to bring (with "any one of" options), each with where to get it: its blueprint, the Mining Finder, the missions that pay it (Wikelo Favor) or players selling it on UEX, cheapest first. The overlay's mission details show them too ("Bring"). Missions that pay only in items say so instead of "set when offered".

@@ -594,7 +594,7 @@ class MissionsBand(_LiveBand, live.MissionsPanel):
         # Pays: reputation large; the blueprints you don't have yet, by name.
         v = self.c_pays.body()
         rep = m.rep if m.rep is not None else (info or {}).get("rep")
-        extra = [c.text() for c in live._rewards(m, info) if not c.text().endswith(" rep")]
+        extra = [c.text() for c in live._rewards(m, info) if c.toolTip() != "Reputation with the contractor"]
         v.addWidget(_big(f"+{rep:,}" if rep else "—", "rep" + (" · " + " · ".join(extra) if extra else "")
                          if rep else " · ".join(extra)))
         possible = live._possible_blueprints(info, owned)

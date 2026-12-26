@@ -87,6 +87,7 @@ SORTS = [
     ("Name", "title"),
     ("aUEC", "pay"),
     ("Rep", "rep"),
+    ("Guild rep", "guild_rep"),
     ("Blueprints", "blueprints"),
     ("Blueprints you don't have", "missing"),
     ("Item rewards", "items"),
@@ -96,12 +97,12 @@ SORTS = [
     ("Contractor", "contractor"),
     ("System", "system"),
 ]
-SORT_DESC = {"pay", "rep", "blueprints", "missing", "items"}
+SORT_DESC = {"pay", "rep", "guild_rep", "blueprints", "missing", "items"}
 
 # The table's columns: (heading, sort key or None)
 COLUMNS = [("Mission", "title"), ("Contractor", "contractor"), ("System", "system"), ("Type", None), ("Rank", "rank"),
-           ("aUEC", "pay"), ("Rep", "rep"), ("Blueprints", "blueprints"), ("Items", "items")]
-NUMERIC = {"pay", "rep", "blueprints", "items"}
+           ("aUEC", "pay"), ("Rep", "rep"), ("Guild rep", "guild_rep"), ("Blueprints", "blueprints"), ("Items", "items")]
+NUMERIC = {"pay", "rep", "guild_rep", "blueprints", "items"}
 
 DIFFICULTIES = [("Any difficulty", 7)] + [(f"Difficulty up to {n}", n) for n in range(2, 7)]
 
@@ -217,7 +218,13 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
         "added": added.get(c.get("id"), ""),
         "illegal": bool(c.get("illegal")),
         "rep": c.get("rep"),
+        # The game works the rep out when it offers the mission (no amount in the files).
+        "rep_calculated": bool(c.get("rep_calculated")),
         "rank": c.get("rank") or "",
+        # 5.0 guilds: the rank in the contract's guild, needed on top of the contractor's rank
+        "guild": c.get("guild") or "",
+        "guild_rank": next((r["rank"] for r in c.get("requirements") or [] if r.get("guild")), ""),
+        "guild_rep": c.get("guild_rep"),
         "minutes": c.get("est_minutes"),
         "payout": c.get("payout"),
         # aUEC: fixed, else the calculated estimate; a claim that only costs: minus its buy-in.
@@ -239,7 +246,7 @@ def _summary(c: dict, owned: set[str], added: dict[str, str]) -> dict:
     }
     resources = [(x.get("resource") or "").replace("[!]", "").strip() for x in cargo]
     wants = [o.get("name") or "" for line in m["hand_in"] for o in line]
-    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["type"], *items, *resources,
+    m["text"] = " ".join([m["title"], m["contractor"], m["faction"], m["guild"], m["type"], *items, *resources,
                           *(i.get("name") or "" for i in m["items"]), *wants]).lower()
     return m
 
@@ -462,6 +469,17 @@ def _pair(*widgets) -> QHBoxLayout:
 
 # -- cards ------------------------------------------------------------------------
 
+def _rep_text(m: dict) -> str:
+    """Rep with the contractor; "Varies" when the game works it out on offer."""
+    return f"+{m['rep']:,}" if m["rep"] else "Varies" if m["rep_calculated"] else "—"
+
+
+def _rank_line(m: dict) -> str:
+    """The rank it needs: the contractor's, and (5.0 career boards) its guild's too."""
+    own = m["rank"] or ("" if m["guild_rank"] else "Any rank")
+    return f"{own + ' · ' if own else ''}Guild {m['guild_rank']}" if m["guild_rank"] else own
+
+
 class MissionCard(QFrame):
     clicked = Signal(object)
 
@@ -501,7 +519,9 @@ class MissionCard(QFrame):
         for caption, value, name in (
                 ("aUEC", signed_auec(pay) if pay is not None else "—",
                  "MsCost" if (pay or 0) < 0 else ("StatSmall" if pay is not None else "MutedText")),
-                ("Rep", f"+{m['rep']:,}" if m["rep"] else "—", "StatSmall" if m["rep"] else "MutedText"),
+                ("Rep", _rep_text(m) + (f' <span style="color:{PALETTE["text_muted"]};font-weight:400">'
+                                        f'+{m["guild_rep"]:,} guild</span>' if m["guild_rep"] else ""),
+                 "StatSmall" if m["rep"] else "MutedText"),
                 ("Blueprints", bps, "StatSmall" if m["bp_items"] else "MutedText")):
             col = QVBoxLayout()
             col.setSpacing(1)
@@ -514,7 +534,10 @@ class MissionCard(QFrame):
         v.addStretch(1)
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        foot.addWidget(Elided(m["rank"] or "Any rank", "MutedText"), stretch=1)
+        rank = Elided(_rank_line(m), "MutedText")
+        if m["guild_rank"]:
+            rank.setToolTip(f"{m['rank'] or 'Any rank'} with {m['contractor']}, and {m['guild_rank']} in the {m['guild']}")
+        foot.addWidget(rank, stretch=1)
         systems = " · ".join(f'<span style="color:{hue_colour(s)}">{s}</span>' for s in m["systems"][:3])
         foot.addWidget(label(systems or "Anywhere", "MutedText", rich=True))
         v.addLayout(foot)
@@ -647,9 +670,12 @@ class _DetailPage(QWidget):
         for caption, value, sub, state in (
                 ("aUEC", signed_auec(pay) if pay is not None else "—", pay_kind,
                  "cost" if (pay or 0) < 0 else ("muted" if pay is None else "")),
-                ("Rep", f"+{m['rep']:,}" if m["rep"] else "—", m["contractor"] or m["faction"],
+                ("Rep", _rep_text(m),
+                 f"+{m['guild_rep']:,} guild rep" if m["guild_rep"] else m["contractor"] or m["faction"],
                  "" if m["rep"] else "muted"),
-                ("Rank", m["rank"] or "Anyone", f"up to {c['max_rank']}" if c.get("max_rank") else ladder, "text"),
+                ("Rank", m["rank"] or "Anyone",
+                 f"and Guild {m['guild_rank']}" if m["guild_rank"] else
+                 f"up to {c['max_rank']}" if c.get("max_rank") else ladder, "text"),
                 ("Time", f"{round(m['minutes'])} min" if m["minutes"] else "—",
                  f"{deadline:,.0f} min limit" if deadline else "the game’s estimate",
                  "" if m["minutes"] else "muted")):
@@ -799,7 +825,7 @@ class _DetailPage(QWidget):
             f.add("Buy-in", f"{money(c['buy_in'])} aUEC to take it")
         if m["items"]:
             f.add("Items", _lines(*(self._item_row(i) for i in m["items"])))
-        f.add("Reputation", f"+{m['rep']:,} with {m['contractor'] or m['faction']}" if m["rep"] else "None")
+        f.add("Reputation", _rep_rewards_text(m, c))
         v.addLayout(f)
 
     def _item_row(self, item: dict) -> QHBoxLayout:
@@ -869,6 +895,11 @@ class _DetailPage(QWidget):
         else:
             rank = "Anyone"
         f.add("Rank", rank)
+        for req in c.get("requirements") or []:
+            if req.get("guild"):    # 5.0 career boards: the guild's rank is needed as well
+                top = f" to {req['max_rank']}" if req.get("max_rank") else ""
+                step = f" · step {req['index'] + 1}" if req.get("index") is not None else ""
+                f.add("Guild rank", f"{req['rank']}{top} in the {req['who']}{step} (needed as well)")
         if m["chain"]:
             needs = [(self.view.by_id.get(n["id"]), n.get("count") or 1) for n in c.get("needs") or []]
             needs = [(x, n) for x, n in needs if x]
@@ -971,8 +1002,19 @@ class _DetailPage(QWidget):
 
 # -- the view ------------------------------------------------------------------------
 
+def _rep_rewards_text(m: dict, c: dict) -> str:
+    """Every rep it pays: the contractor's and the guild's ("+200 with Shubin Interstellar, +200 with …")."""
+    parts = [f"+{r['amount']:,} with {r.get('who') or ('the guild' if r.get('guild') else 'them')}"
+             for r in c.get("rep_rewards") or []]
+    if not parts and m["rep"]:
+        parts.append(f"+{m['rep']:,} with {m['contractor'] or m['faction']}")
+    if m["rep_calculated"]:
+        parts.append(f"rep with {m['contractor'] or m['faction']} worked out by the game when offered")
+    return ", ".join(parts) or "None"
+
+
 def _defaults() -> dict:
-    return {"kind": "", "contractors": set(), "rank_min": 0, "rank_max": None, "systems": set(), "tri": {},
+    return {"kind": "", "contractors": set(), "guilds": set(), "rank_min": 0, "rank_max": None, "systems": set(), "tri": {},
             "min_pay": None, "min_rep": None, "types": set(), "max_minutes": None, "max_difficulty": 7,
             "scu_min": None, "scu_max": None, "added": None, "events": set()}
 
@@ -1187,6 +1229,10 @@ class MissionsView(kit.ToolPage):
         picks = [_Pick(name, n, name in self.f["contractors"], lambda on, v=name: self._toggle("contractors", v, on))
                  for name, n in self._counted(m["contractor"] for m in self._shown_missions())]
         lay.addWidget(_group("Contractor", _flow(picks)))
+        guilds = self._counted(m["guild"] for m in self._shown_missions() if m["guild"])
+        if guilds or self.f["guilds"]:      # guilds came with 5.0
+            lay.addWidget(_group("Guild", _flow([
+                _Pick(g, n, g in self.f["guilds"], lambda on, v=g: self._toggle("guilds", v, on)) for g, n in guilds])))
         lay.addWidget(_group("Rank needed", self._rank_combo("rank_min", 0), label("to", "MutedText"),
                              self._rank_combo("rank_max", self._rank_top)))
 
@@ -1251,6 +1297,8 @@ class MissionsView(kit.ToolPage):
             return False
         if f["contractors"] and m["contractor"] not in f["contractors"]:
             return False
+        if f["guilds"] and m["guild"] not in f["guilds"]:
+            return False
         if f["types"] and m["type"] not in f["types"]:
             return False
         low, high = f["rank_min"] or 0, self._rank_top if f["rank_max"] is None else f["rank_max"]
@@ -1292,6 +1340,7 @@ class MissionsView(kit.ToolPage):
             "title": lambda m: m["title"].lower().lstrip("["),
             "pay": lambda m: m["pay"] if m["pay"] is not None else -1e12,
             "rep": lambda m: m["rep"] or -1,
+            "guild_rep": lambda m: m["guild_rep"] or -1,
             "blueprints": lambda m: len(m["bp_items"]),
             "missing": lambda m: m["missing"],
             "items": lambda m: len(m["items"]),
@@ -1320,7 +1369,7 @@ class MissionsView(kit.ToolPage):
             chips.append((dict(KINDS).get(f["kind"], f["kind"]), drop("kind")))
         if self.search.text().strip():
             chips.append((f"“{self.search.text().strip()}”", lambda _c=False: self.search.clear()))
-        for key in ("contractors", "systems", "types", "events"):
+        for key in ("contractors", "guilds", "systems", "types", "events"):
             for v in sorted(f[key]):
                 chips.append((v, drop(key, v)))
         if (f["rank_min"] or 0) > 0 or (f["rank_max"] is not None and f["rank_max"] < self._rank_top):
@@ -1353,7 +1402,7 @@ class MissionsView(kit.ToolPage):
         f = self.f
         ranks = int((f["rank_min"] or 0) > 0 or (f["rank_max"] is not None and f["rank_max"] < self._rank_top))
         tri = f["tri"]
-        self.menus["contractor"].set_count(len(f["contractors"]) + ranks)
+        self.menus["contractor"].set_count(len(f["contractors"]) + len(f["guilds"]) + ranks)
         self.menus["system"].set_count(len(f["systems"]))
         self.menus["rewards"].set_count(sum(1 for k, _l, _t, g in TRIS if g == "pays" and k in tri)
                                         + (f["min_pay"] is not None) + (f["min_rep"] is not None))
@@ -1487,8 +1536,10 @@ class MissionsView(kit.ToolPage):
                 bps = f"{m['owned']} / {len(m['bp_items'])}" if known else str(len(m["bp_items"]))
             else:
                 bps = "—"
-            cells = [m["title"], m["contractor"] or "—", " · ".join(m["systems"]) or "Anywhere", m["type"] or "—", m["rank"] or "Any",
-                     signed_auec(pay) if pay is not None else "—", f"+{m['rep']:,}" if m["rep"] else "—", bps,
+            cells = [m["title"], m["contractor"] or "—", " · ".join(m["systems"]) or "Anywhere", m["type"] or "—",
+                     m["rank"] or ("Any" if not m["guild_rank"] else "—"),
+                     signed_auec(pay) if pay is not None else "—", _rep_text(m),
+                     f"+{m['guild_rep']:,}" if m["guild_rep"] else "—", bps,
                      str(len(m["items"])) if m["items"] else "—"]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -1506,6 +1557,9 @@ class MissionsView(kit.ToolPage):
                     item.setTextAlignment(right)
                 if COLUMNS[col][1] == "items" and m["items"]:
                     item.setToolTip("\n".join(item_label(i) for i in m["items"]))
+                if col == 4 and m["guild_rank"]:
+                    item.setToolTip(f"{m['rank'] or 'Any rank'} with {m['contractor']}, "
+                                    f"and {m['guild_rank']} in the {m['guild']}")
                 if col == 5 and (pay or 0) < 0:
                     item.setForeground(QColor(PALETTE["warning"]))
                 elif text == "—" and col != 2:

@@ -680,6 +680,52 @@ class MissionsPanel(_LivePanel):
 
 
 # -- Session -------------------------------------------------------------------------
+SERVER_REFRESH_MS = 2000      # the game refreshes its performance numbers about once a second
+
+
+def server_rows(tr) -> tuple[list[tuple[str, str, str]], str]:
+    """The server and your connection, from telemetry (Debug Info) and the log's shard:
+    ([(label, value, tone)], message when there's nothing to show). Tone: good | bad | ""."""
+    f = feed()
+    snap = tr.snapshot if f.feed_enabled and f.telemetry.live else None
+    perf = (snap.perf if snap is not None else None) or {}
+    shard = perf.get("shard") or tr.shard
+    rows: list[tuple[str, str, str]] = []
+    if shard and shard != "local_shard":
+        rows.append(("Shard", telemetry.shard_label(shard), ""))
+    if not perf:
+        if not f.feed_enabled:
+            return rows, "Turn on Use telemetry in Uplink for server FPS and ping"
+        return rows, ("Waiting for the game's telemetry" if snap is None else
+                      "Turn on Game Telemetry Debug Info in game for server FPS and ping")
+
+    def num(key, fmt="{:.0f}"):
+        value = perf.get(key)
+        return None if value is None else fmt.format(float(value))
+
+    sfps = perf.get("server_fps")
+    if sfps is not None:
+        rows.append(("Server FPS", num("server_fps", "{:.1f}"),
+                     "bad" if sfps < 10 else "good" if sfps >= 25 else ""))
+        frames = f"{num('server_min_ms')}–{num('server_max_ms')} ms" if perf.get("server_max_ms") else "—"
+        rows.append(("Server frames", frames, ""))
+        rows.append(("Hitches", num("server_hitches") or "0", ""))
+    ping = perf.get("ping_ms")
+    if ping is not None:
+        rows.append(("Ping", f"{num('ping_ms')} ms", "bad" if ping > 150 else ""))
+        loss = perf.get("packet_loss") or 0
+        rows.append(("Packet loss", f"{float(loss):.1f} %", "bad" if loss >= 2 else ""))
+
+    def rate(bps):
+        return "—" if not bps else (f"{bps / 1e6:.1f} Mbit/s" if bps >= 1e6 else f"{bps / 1e3:.0f} kbit/s")
+    if perf.get("net_in_bps") or perf.get("net_out_bps"):
+        rows.append(("Data in / out", f"{rate(perf.get('net_in_bps'))} / {rate(perf.get('net_out_bps'))}", ""))
+    if perf.get("fps") is not None:
+        gpu = f" · GPU {num('gpu_ms', '{:.1f}')} ms" if perf.get("gpu_ms") is not None else ""
+        rows.append(("Your FPS", f"{num('fps')}{gpu}", ""))
+    return rows, ""
+
+
 def _pairs(rows: list[tuple[str, QWidget | str]], value_name: str = "LiveText") -> QGridLayout:
     """Label / value rows, the labels in one column, the values in the next."""
     grid = QGridLayout()
@@ -776,13 +822,17 @@ class SessionPanel(_LivePanel):
                 self._fit_anchor = _timed(name, when, "LiveGood", f"from {source}" if source else "")
                 v.addWidget(self._fit_anchor)
 
-        if tr.feed:
-            v.addWidget(_label("RECENT", "SectionLabel"))
-            for i, item in enumerate(tr.feed):
-                name = {"good": "LiveGood", "bad": "LiveBad"}.get(item.kind, "LiveText")
-                line = _timed(item.text, item.time, name)
-                v.addWidget(line)
-                if i < 4:
-                    self._fit_anchor = line     # the window fits a few recent lines; the rest scroll
+        rows, message = server_rows(tr)
+        v.addWidget(_label("SERVER", "SectionLabel"))
+        if rows:
+            box = QWidget()
+            box.setLayout(_pairs([(name, value) for name, value, _tone in rows], "LiveValue"))
+            v.addWidget(box)
+            self._fit_anchor = box
+        if message:
+            v.addWidget(_label(message, "LiveMuted"))
+        if not hasattr(self, "_server_timer"):
+            self._server_timer = QTimer(self, interval=SERVER_REFRESH_MS, timeout=self._schedule)
+        self._server_timer.start()
         v.addStretch(1)
         QTimer.singleShot(0, lambda: self._fit("session"))

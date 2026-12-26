@@ -89,6 +89,22 @@ def generate_passphrase() -> str:
     return "".join(secrets.choice(alphabet) for _ in range(32))
 
 
+_REGIONS = {"euw": "EU West", "eue": "EU East", "eu": "EU", "use": "US East", "usw": "US West",
+            "us": "US", "apse": "Asia SE", "apne": "Asia NE", "aps": "Asia S", "ap": "Asia", "sa": "S America",
+            "au": "Australia"}
+_SHARD_RE = re.compile(r"^pub_([a-z]+?)(\d+[a-z]?)_(\d+)_(\d+)$")
+
+
+def shard_label(shard_id: str) -> str:
+    """"pub_euw1b_13459838_140" → "EU West 1b · instance 140" (the game sends no shard name: an id
+    of region and zone, the build, and the instance number). Unknown shapes come back as they are."""
+    m = _SHARD_RE.match(shard_id or "")
+    if not m:
+        return shard_id or ""
+    region, zone, _build, instance = m.groups()
+    return f"{_REGIONS.get(region, region.upper())} {zone} · instance {instance}"
+
+
 def _bundled_schema() -> Path:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     return base / "assets" / "telemetry.pb"

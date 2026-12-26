@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import channel as channel_mod, config, datahub, money, settings, stats
+from app import channel as channel_mod, config, datahub, money, settings, stats, telemetry
 from app.theme import PALETTE
 from app.ui import kit
 
@@ -548,7 +548,8 @@ class StatsView(kit.ToolPage):
                 ("Packet loss", _num(perf.get("packet_loss"), "{:.1f}", " %"), "Lost sent packets, recent window"),
                 ("Data in", _rate(perf.get("net_in_bps")), ""),
                 ("Data out", _rate(perf.get("net_out_bps")), ""),
-                ("Shard", perf.get("shard") or tr.shard or "—", ""),
+                ("Shard", telemetry.shard_label(perf.get("shard") or tr.shard) or "—",
+                 "Region, zone and instance, from the shard id (the game sends no shard name)"),
             ]})
         else:
             why = ("Turn on <b>Use telemetry</b> on the launch screen to see FPS, ping and server "

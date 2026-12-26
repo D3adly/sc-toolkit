@@ -644,8 +644,10 @@ class SessionBand(_LiveBand, live.SessionPanel):
         self.c_numbers = BandColumn("THIS SESSION", 4, 1, 300)
         self.c_rep = BandColumn("REP · aUEC", 3, 1, 200)
         self.c_blueprints = BandColumn("BLUEPRINTS", 3, 2, 190)
-        self.c_recent = BandColumn("RECENT", 3, 2, 200)
-        self._band_setup([self.c_now, self.c_numbers, self.c_rep, self.c_blueprints, self.c_recent])
+        self.c_server = BandColumn("SERVER", 3, 1, 210)
+        self._band_setup([self.c_now, self.c_numbers, self.c_server, self.c_rep, self.c_blueprints])
+        # Server numbers come ~once a second from telemetry, which doesn't signal changes: poll.
+        self._server_timer = QTimer(self, interval=live.SERVER_REFRESH_MS, timeout=self._schedule)
 
     def summary(self) -> str:
         tr = live.feed().tracker
@@ -716,9 +718,14 @@ class SessionBand(_LiveBand, live.SessionPanel):
                                                                         (live._clock(w), "BandTime")))
                                  for w_, name, source in reversed(tr.blueprints) for when in (w_,)],
              "BLUEPRINTS THIS SESSION", "None received yet").addStretch(1)
-        fill(self.c_recent, [(lambda i=item: _row((i.text, {"good": "BandGood", "bad": "BandBad"}.get(i.kind, "BandLine")),
-                                                  (live._clock(i.time), "BandTime")))
-                             for item in tr.feed], "RECENT", "Nothing yet").addStretch(1)
+        rows, message = live.server_rows(tr)
+        style = {"good": "BandGood", "bad": "BandBad"}
+        made = [(lambda n=name, val=value, t=tone_: _row((n, "BandMuted"), (val, style.get(t, "BandStrong"))))
+                for name, value, tone_ in rows]
+        if message and rows:
+            made.append(lambda: _row((message, "BandMuted")))
+        fill(self.c_server, made, "SERVER", message).addStretch(1)
+        self._server_timer.start()
 
 
 # -- Mining ---------------------------------------------------------------------------------

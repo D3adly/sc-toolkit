@@ -28,6 +28,10 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
   and the overlay's Session shows the rep you earned this session per faction and guild, next to
   your aUEC. The faction's rep is the number on the mission offer; the guild's share comes from
   the mission database.
+- **Server in the overlay's Session.** The Session tab's RECENT column is now SERVER: the shard
+  (region, zone and instance, from its id), server FPS (red when low) and frame times, hitches,
+  ping, packet loss, data in and out, and your FPS, refreshed every two seconds. Needs Use
+  telemetry; the game sends no player counts and no shard name.
 - **Mission completed notice.** The overlay's header briefly says when any mission completes or
   fails, also a crewmate's shared mission or one the horizontal band isn't showing.
 - **Guild ranks on missions (5.0).** 5.0 groups contractors into guilds (United Resource Workers,

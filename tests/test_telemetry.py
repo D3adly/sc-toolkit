@@ -132,6 +132,14 @@ class Passphrase(unittest.TestCase):
         self.assertNotEqual(a, b)
 
 
+class Shard(unittest.TestCase):
+    def test_label_from_the_id(self):
+        self.assertEqual(telemetry.shard_label("pub_euw1b_13459838_140"), "EU West 1b · instance 140")
+        self.assertEqual(telemetry.shard_label("pub_xyz2a_1_7"), "XYZ 2a · instance 7")
+        self.assertEqual(telemetry.shard_label("local_shard"), "local_shard")
+        self.assertEqual(telemetry.shard_label(""), "")
+
+
 class Contract(unittest.TestCase):
     def test_details_kept_until_the_revision_changes(self):
         reader = telemetry.TelemetryReader()

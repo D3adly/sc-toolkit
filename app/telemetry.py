@@ -59,9 +59,10 @@ PASSPHRASE_KEY = "server.game.telemetry.passphrase"
 PORT_KEY = "grpc.client.server.port"
 
 # Log event kinds the feed replaces while it's connected (live only: history stays the log's).
+# Not the ship: the game sends the vehicle only while you're seated in it (live test 2026-12-26:
+# spawned in a Galaxy's bed, on foot, no vehicle sub-frame), so the log's boarding stays.
 FEED_KINDS = frozenset({"spawned", "death", "incapacitated", "location", "jurisdiction",
-                        "armistice_enter", "armistice_leave", "qt_target", "qt_arrived",
-                        "ship_boarded", "ship_left"})
+                        "armistice_enter", "armistice_leave", "qt_target", "qt_arrived"})
 
 # user.cfg lines that switch the feed on. Our block is marked so it can be found and removed.
 CFG_BEGIN = "-- SC-Toolbox: game data feed (begin)"

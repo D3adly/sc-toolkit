@@ -42,11 +42,14 @@ class LiveFeed(QObject):
     the lookups the tabs need (contract details, blueprints already owned)."""
 
     changed = Signal()
+    mission_ended = Signal(object)         # Mission: ended while you play (not when catching up)
+
+    END_KINDS = frozenset({"contract_complete", "contract_failed", "contract_withdrawn", "mission_end"})
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.reader = gamelog.LiveReader(lambda: settings.current().game_root, self)
-        self.tracker = SessionTracker(self)
+        self.tracker = SessionTracker(self, contract_fn=lambda m: self.contract(m))
         self.contracts: contracts.Contracts | None = None
         # Blueprints received before this session, per channel (LIVE, PTU…):
         # each channel is its own game universe.
@@ -62,7 +65,7 @@ class LiveFeed(QObject):
         self.reader.state_changed.connect(self._on_state_changed)
         self.tracker.changed.connect(self.changed.emit)
         # The 5.0 game data feed, behind its own switch.
-        self.telemetry = telemetry.TelemetryReader(self)
+        self.telemetry = telemetry.TelemetryReader(self, passphrase_fn=lambda: settings.load().telemetry_passphrase)
         self.feed_enabled = settings.load().telemetry_enabled
         self.telemetry.event.connect(self.tracker.add)
         self.telemetry.snapshot.connect(self.tracker.set_snapshot)
@@ -73,7 +76,13 @@ class LiveFeed(QObject):
         counts: the feed has no history)."""
         if not event.backlog and event.kind in telemetry.FEED_KINDS and self.telemetry.live:
             return
+        m = self.tracker.missions.get(event.data.get("mission_id") or "")
+        was_active = m is not None and m.active
         self.tracker.add(event)
+        if event.kind in self.END_KINDS and not event.backlog:
+            m = self.tracker.missions.get(event.data.get("mission_id") or "")
+            if was_active and m is not None and not m.active:      # once, not per end line
+                self.mission_ended.emit(m)
 
     def _on_session_started(self, session_id: str) -> None:
         self.tracker.new_session(session_id, self.reader.channel)
@@ -99,6 +108,7 @@ class LiveFeed(QObject):
         self.feed_enabled = on
         if on and self._wanted:
             self.telemetry.start()
+            self.telemetry.retry()          # the passphrase may be new
         elif not on:
             self.telemetry.stop()
         self.changed.emit()
@@ -742,9 +752,22 @@ class SessionPanel(_LivePanel):
             ("Deaths", str(tr.deaths) + (f" · {tr.incapacitated} downed" if tr.incapacitated else "")),
             ("Refinery orders", str(tr.refinery_done)),
         ]
+        if tr.balance is not None:
+            change = tr.balance_change or 0
+            numbers.append(("Balance", f"{tr.balance:,} aUEC"))
+            numbers.append(("aUEC this session", f"{change:+,}"))
         self._fit_anchor = QWidget()
         self._fit_anchor.setLayout(_pairs(numbers, "LiveValue"))
         v.addWidget(self._fit_anchor)
+
+        reps = tr.rep_rows()
+        if reps:
+            v.addWidget(_label("REP BY FACTION", "SectionLabel"))
+            box = QWidget()
+            box.setLayout(_pairs([(who + (" (guild)" if guild else ""), f"+{n:,}") for who, guild, n in reps],
+                                 "LiveGood"))
+            v.addWidget(box)
+            self._fit_anchor = box
 
         if tr.blueprints:
             v.addWidget(_label(f"BLUEPRINTS · {len(tr.blueprints)}", "SectionLabel"))

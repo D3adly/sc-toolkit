@@ -23,6 +23,12 @@ has less (a reinstall, deleted logs).
   after it in the same job (the service drops loadouts of ships it doesn't
   have). Shopping ticks and the saved shopping list ride on their loadout.
 
+Never synced: anything from the game's telemetry feed (app.telemetry: performance, the aUEC
+balance and its per-session record in app.money, location, the tracked contract). CIG's developer
+terms keep telemetry on the player's PC. With Use telemetry on or off, sync sends only what Game.log
+records, so a mission or blueprint goes online once the log confirms it (app.stats_digest drops
+feed events).
+
 Everything runs on one worker thread, one job at a time; the UI hears about
 it through signals. Offline is fine: the next run sends whatever is missing.
 """

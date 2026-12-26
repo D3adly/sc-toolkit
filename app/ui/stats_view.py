@@ -2,6 +2,10 @@
 all time, the last 30 or 7 days, or the last play session. Headline figures
 first, then a card per topic. Read on opening and on Refresh; nothing is
 stored.
+
+"This session" is live while you play: the main window's session tracker (live log: missions, rep
+per faction) and the game's telemetry (Use telemetry: performance, aUEC). The aUEC cards come from
+app.money, this PC's own record: telemetry is never synced online.
 """
 
 from __future__ import annotations
@@ -10,7 +14,9 @@ import re
 import threading
 import traceback
 
-from PySide6.QtCore import QObject, QSize, Qt, Signal
+from datetime import datetime
+
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -23,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import channel as channel_mod, config, datahub, settings, stats
+from app import channel as channel_mod, config, datahub, money, settings, stats
 from app.theme import PALETTE
 from app.ui import kit
 
@@ -283,7 +289,54 @@ class _SectionCard(kit.Section):
             self.add(block)
 
 
-PERIODS = [("all", "All time"), ("30d", "Last 30 days"), ("7d", "Last 7 days"), ("last", "Last session")]
+PERIODS = [("now", "This session"), ("all", "All time"), ("30d", "Last 30 days"), ("7d", "Last 7 days"),
+           ("last", "Last session")]
+LIVE_REFRESH_MS = 2000
+LOCAL_ONLY = "From the game's telemetry. Kept on this PC only: never synced online."
+
+
+def _num(value, fmt: str = "{:,.0f}", unit: str = "") -> str:
+    if value is None or value == "":
+        return "—"
+    try:
+        return fmt.format(float(value)) + unit
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _signed(n: int | None) -> str:
+    return "—" if n is None else f"{n:+,} aUEC"
+
+
+def _rate(bps) -> str:
+    if not bps:
+        return "—"
+    kbps = float(bps) / 1000
+    return f"{kbps / 1000:.1f} Mbit/s" if kbps >= 1000 else f"{kbps:.0f} kbit/s"
+
+
+def money_section(entries: list, single: bool) -> dict | None:
+    """The aUEC card for some sessions (app.money entries), or None without any."""
+    if not entries:
+        return None
+    change = sum(e.change for e in entries)
+    tiles = [("aUEC change", _signed(change), "Last balance minus the first, per session, summed"),
+             ("Came in", f"{sum(e.money_in for e in entries):,}", "Every rise of the balance"),
+             ("Went out", f"{sum(e.money_out for e in entries):,}", "Every fall of the balance")]
+    if single:
+        tiles.append(("Balance", f"{entries[-1].end:,}", "The last balance the game sent"))
+    else:
+        tiles.append(("Sessions", f"{len(entries)}", "Sessions with telemetry on"))
+    rows = []
+    for e in sorted(entries, key=lambda e: e.first, reverse=True):
+        try:
+            when = datetime.fromisoformat(e.first).astimezone().strftime("%d %b %H:%M")
+        except ValueError:
+            when = e.session
+        rows.append((when, f"{e.change:+,}"))
+    return {"title": "aUEC", "tiles": tiles,
+            "lists": [] if single else [{"title": "By session", "rows": rows, "limit": 8}],
+            "note": LOCAL_ONLY}
 
 
 def _tile(sections: list[dict], section: str, name: str) -> tuple[str, str]:
@@ -301,12 +354,13 @@ class StatsView(kit.ToolPage):
                          "from the game's own logs", parent=parent)
         self.data: dict | None = None
         self.scope = "all"
+        self._live = QTimer(self, interval=LIVE_REFRESH_MS, timeout=self._render_live)
         self._loading = False
         self._columns = 2
         self._loader = _Loader(self)
         datahub.hub().updated.connect(self._on_hub_updated)
         self._loader.loaded.connect(self._on_loaded)
-        self._loader.progress.connect(self.show_message)
+        self._loader.progress.connect(lambda msg: self.scope != "now" and self.show_message(msg))
         self._loader.failed.connect(lambda msg: self._on_failed(msg))
         self._build_ui()
 
@@ -325,11 +379,19 @@ class StatsView(kit.ToolPage):
     def activate(self) -> None:
         if self.data is None and not self._loading:
             self._load()
+        if self.scope == "now":
+            self._live.start()
+            self._render_live()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._live.stop()
 
     def _load(self) -> None:
         self._loading = True
         self.refresh_btn.setEnabled(False)
-        self.show_message("Reading your game logs…")
+        if self.scope != "now":
+            self.show_message("Reading your game logs…")
         self._loader.run()
 
     def _on_hub_updated(self, name: str) -> None:
@@ -345,6 +407,8 @@ class StatsView(kit.ToolPage):
     def _on_failed(self, message: str) -> None:
         self._loading = False
         self.refresh_btn.setEnabled(True)
+        if self.scope == "now":
+            return
         self.show_empty("Couldn't read your game logs", message.splitlines()[0] if message else "",
                         "Try again", self._load)
 
@@ -353,6 +417,11 @@ class StatsView(kit.ToolPage):
             self.periods.set_value(self.scope)
             return
         self.scope = scope
+        if scope == "now":
+            self._live.start()
+            self._render_live()
+            return
+        self._live.stop()
         self._render()
 
     def resizeEvent(self, event):
@@ -364,6 +433,9 @@ class StatsView(kit.ToolPage):
 
     # -- rendering ----------------------------------------------------------------------
     def _render(self) -> None:
+        if self.scope == "now":
+            self._render_live()
+            return
         if self.data is None:
             return
         data = self.data
@@ -377,6 +449,12 @@ class StatsView(kit.ToolPage):
                            "Everything the game still keeps: Game.log and the logbackups folder. "
                            "Older logs the game deleted can't be counted.")
         sections = data["scopes"].get(self.scope)
+        if sections:
+            entries = [e for ch, sid in data.get("session_keys", {}).get(self.scope, [])
+                       if (e := money.ledger().get(ch, sid)) is not None]
+            extra = money_section(entries, self.scope == "last")
+            if extra:
+                sections = [*sections, extra]
         if not sections:
             label_ = dict(PERIODS)[self.scope].lower()
             self.show_empty(f"No play sessions in the {label_.removeprefix('last ')}",
@@ -416,6 +494,124 @@ class StatsView(kit.ToolPage):
             rows = self._rough_rows(section)
             heights[col] += 3 + (len(section["tiles"]) + TILE_COLUMNS - 1) // TILE_COLUMNS * 2 + rows
             layouts[col].addWidget(_SectionCard(section))
+        for lay in layouts:
+            lay.addStretch(1)
+        v.addLayout(cols)
+        v.addStretch(1)
+        keep = self.scroll.verticalScrollBar().value()
+        self.scroll.setWidget(page)
+        self.scroll.verticalScrollBar().setValue(keep)
+        self.show_content()
+
+    # -- this session, live ---------------------------------------------------------------
+    def _live_sections(self) -> tuple[list, list[dict]] | None:
+        win = self.window()
+        tr = getattr(win, "live_session", None)
+        feed = getattr(win, "telemetry", None)
+        reading = getattr(getattr(win, "gamelog", None), "state", "") == "reading"
+        if tr is None:
+            return None
+        on = settings.current().telemetry_enabled
+        snap = tr.snapshot if feed is not None and feed.live else None
+        if not reading and snap is None:
+            return None
+        playing = (tr.last_time - tr.started) if tr.started and tr.last_time else None
+        change = tr.balance_change
+        strip = [
+            (stats._duration(playing) if playing else "—", "played", ""),
+            (f"{tr.completed}", "missions completed", f"{tr.failed} failed" if tr.failed else ""),
+            (f"+{tr.rep_earned:,}" if tr.rep_earned else "0", "rep earned", "The contractors' rep, from Game.log"),
+            (_signed(change) if change is not None else "—", "aUEC this session", LOCAL_ONLY),
+        ]
+        sections: list[dict] = []
+
+        # Performance: as the game sends it (Use telemetry, with Debug Info).
+        perf = snap.perf if snap is not None else None
+        if perf:
+            vram = (f"{_num(perf.get('vram_mb'))} / {_num(perf.get('vram_budget_mb'))} MiB"
+                    if perf.get("vram_mb") else "—")
+            sections.append({"title": "Game performance", "tiles": [
+                ("FPS", _num(perf.get("fps"), "{:.0f}"), "Frames per second, from the averaged frame time"),
+                ("Frame time", _num(perf.get("frame_ms"), "{:.1f}", " ms"), "Averaged over recent frames"),
+                ("GPU", _num(perf.get("gpu_ms"), "{:.1f}", " ms"), "GPU frame time"),
+                ("Video memory", vram, "In use / the driver's budget"),
+                ("Main thread", _num(perf.get("main_ms"), "{:.1f}", " ms"), "Without the wait for the GPU"),
+                ("Render thread", _num(perf.get("render_ms"), "{:.1f}", " ms"), ""),
+            ], "note": "Refreshed by the game about once a second."})
+            server_ms = (f"{_num(perf.get('server_min_ms'), '{:.0f}')}–{_num(perf.get('server_max_ms'), '{:.0f}')} ms"
+                         if perf.get("server_max_ms") else "—")
+            sections.append({"title": "Server and connection", "tiles": [
+                ("Server FPS", _num(perf.get("server_fps"), "{:.0f}"), "Mean frames per second of the game server"),
+                ("Server frames", server_ms, "Shortest and longest server frame"),
+                ("Hitches", _num(perf.get("server_hitches")), "Server frames longer than its time step"),
+                ("Ping", _num(perf.get("ping_ms"), "{:.0f}", " ms"), "Round trip of the last ping"),
+                ("Packet loss", _num(perf.get("packet_loss"), "{:.1f}", " %"), "Lost sent packets, recent window"),
+                ("Data in", _rate(perf.get("net_in_bps")), ""),
+                ("Data out", _rate(perf.get("net_out_bps")), ""),
+                ("Shard", perf.get("shard") or tr.shard or "—", ""),
+            ]})
+        else:
+            why = ("Turn on <b>Use telemetry</b> on the launch screen to see FPS, ping and server "
+                   "performance here." if not on else
+                   "Waiting for the game's telemetry: it starts with the next game launch after turning it on."
+                   if snap is None else
+                   "The game sends no performance data: turn on Game Telemetry Debug Info in game "
+                   "(Options → Comms, FOIP, VR & Head Tracking).")
+            sections.append({"title": "Performance", "tiles": [], "notice": why})
+
+        if tr.balance is not None:
+            sections.append({"title": "aUEC", "tiles": [
+                ("Balance", f"{tr.balance:,}", "As the game sends it"),
+                ("This session", _signed(change), "Now minus the first balance this session"),
+                ("Came in", f"{tr.money_in:,}", "Every rise of the balance"),
+                ("Went out", f"{tr.money_out:,}", "Every fall of the balance"),
+            ], "note": LOCAL_ONLY})
+
+        factions = [(w, f"+{n:,}") for w, g, n in tr.rep_rows() if not g]
+        guilds = [(w, f"+{n:,}") for w, g, n in tr.rep_rows() if g]
+        sections.append({"title": "Reputation this session", "tiles": [
+            ("Faction rep", f"{sum(n for _w, g, n in tr.rep_rows() if not g):,}", "From completed missions (Game.log)"),
+            ("Guild rep", f"{sum(n for _w, g, n in tr.rep_rows() if g):,}", "The guild share, from the mission database"),
+        ], "lists": [{"title": "By faction", "rows": factions, "limit": None},
+                     {"title": "By guild", "rows": guilds, "limit": None}],
+            "note": "" if reading else "Turn on Live log to count missions and rep."})
+
+        where = [("Ship", tr.ship or "—", ""), ("Location", stats.pretty(tr.location) if tr.location else "—", "")]
+        if tr.crimestat is not None:
+            where.append(("CrimeStat", str(tr.crimestat), "In the jurisdiction you're in, as the HUD shows it"))
+        where.append(("Quantum jumps", str(tr.qt_jumps), ""))
+        sections.append({"title": "Now", "tiles": where})
+        return strip, sections
+
+    def _render_live(self) -> None:
+        if self.scope != "now" or not self.isVisible():
+            return
+        built = self._live_sections()
+        self.set_data_chip("")
+        if built is None:
+            on = settings.current().gamelog_live_enabled or settings.current().telemetry_enabled
+            self.show_empty("Not playing right now",
+                            "This session fills in while Star Citizen runs." if on else
+                            "Turn on Live log (and Use telemetry for performance and aUEC) on the launch "
+                            "screen, then start the game.",
+                            "Show the last session", lambda: (self.periods.set_value("last"), self._set_scope("last")))
+            return
+        strip, sections = built
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 6, 0)
+        v.setSpacing(12)
+        v.addWidget(kit.StatStrip([(value, caption, hint) for value, caption, hint in strip]))
+        cols = QHBoxLayout()
+        cols.setSpacing(12)
+        layouts = []
+        for _ in range(self._columns):
+            lay = QVBoxLayout()
+            lay.setSpacing(12)
+            layouts.append(lay)
+            cols.addLayout(lay, stretch=1)
+        for i, section in enumerate(sections):
+            layouts[i % self._columns].addWidget(_SectionCard(section))
         for lay in layouts:
             lay.addStretch(1)
         v.addLayout(cols)

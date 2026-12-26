@@ -130,6 +130,25 @@ Uplink, and the browser hands the sign-in back to the launcher on this computer 
 The service is https://sc-toolbox.com, built in. For development, the `SCT_PORTAL_URL` environment
 variable points the launcher at another one (e.g. `SCT_PORTAL_URL=http://localhost:8080 ./run.sh`).
 
+## Game telemetry (Star Citizen 5.0, optional)
+
+From 5.0 the game can send live data to apps on your PC: an official option of the game
+(Options → Comms, FOIP, VR & Head Tracking → Game Telemetry). **Use telemetry** under IN GAME
+turns it on in the game's `user.cfg` and connects to it. Uplink only reads it: performance (FPS,
+ping, server FPS), your aUEC balance, CrimeStat, where you are, quantum travel and your tracked
+mission, for the overlay's Session and My Stats → This session. It never sends game actions and
+reads nothing from the game's memory.
+
+- **Passphrase.** The game gives telemetry only to apps that send your passphrase. Uplink uses the
+  one in your `user.cfg` if you set one, otherwise it asks the first time: paste the in-game
+  passphrase, or keep a random one, which Uplink writes into `user.cfg` so the game uses it too.
+- **It stays on your PC.** CIG's terms for apps that use telemetry keep it on the player's device,
+  so nothing from it is synced online. Your aUEC per session is kept in the app's data folder
+  (`money.json`) for My Stats only. Sync online sends only what Game.log records (missions and
+  blueprints, once the log confirms them), with telemetry on or off.
+- Uplink is an independent fan project, not endorsed or supported by Roberts Space Industries or
+  Cloud Imperium.
+
 ## In-game overlay
 
 An always-on-top panel with five tools, drawn to sit in the game's visor (thin cyan rims,

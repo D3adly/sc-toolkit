@@ -642,9 +642,10 @@ class SessionBand(_LiveBand, live.SessionPanel):
         super().__init__(parent)
         self.c_now = BandColumn("NOW", 3, 1, 190)
         self.c_numbers = BandColumn("THIS SESSION", 4, 1, 300)
+        self.c_rep = BandColumn("REP · aUEC", 3, 1, 200)
         self.c_blueprints = BandColumn("BLUEPRINTS", 3, 2, 190)
         self.c_recent = BandColumn("RECENT", 3, 2, 200)
-        self._band_setup([self.c_now, self.c_numbers, self.c_blueprints, self.c_recent])
+        self._band_setup([self.c_now, self.c_numbers, self.c_rep, self.c_blueprints, self.c_recent])
 
     def summary(self) -> str:
         tr = live.feed().tracker
@@ -695,6 +696,20 @@ class SessionBand(_LiveBand, live.SessionPanel):
             grid.addLayout(cell, i // 3, i % 3)
         v.addLayout(grid)
         v.addStretch(1)
+
+        # Rep per faction and guild this session (log + mission database), and the aUEC balance
+        # (game data feed; this PC only).
+        money = []
+        if tr.balance is not None:
+            change = tr.balance_change or 0
+            money.append(lambda: _row((f"{change:+,} aUEC", "BandGood" if change > 0 else
+                                       "BandBad" if change < 0 else "BandLine"),
+                                      (f"balance {tr.balance:,}", "BandMuted")))
+        reps = [(lambda w=who, g=guild, n=n: _row((w + (" · guild" if g else ""), "BandSecondary"),
+                                                 (f"+{n:,}", "BandGood")))
+                for who, guild, n in tr.rep_rows()]
+        fill(self.c_rep, money + reps, "REP BY FACTION · aUEC",
+             "No rep yet this session").addStretch(1)
 
         self.c_blueprints.set_title(f"BLUEPRINTS · {len(tr.blueprints)}")
         fill(self.c_blueprints, [(lambda n=name, w=when, s=source: _row((n, "BandGood"),

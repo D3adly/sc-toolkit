@@ -2,7 +2,15 @@
 
 From 5.0 the game client can serve `sc.game.telemetry.v1.GameTelemetryService` over gRPC on this
 PC: an official, opt-in interface for external apps (switched on in the channel's user.cfg; see
-`enable_in_user_cfg`). Nothing is read from the game's memory and nothing is injected.
+`enable_in_user_cfg`, or in game under Options > Comms, FOIP, VR & Head Tracking). Nothing is read
+from the game's memory and nothing is injected. Docs: developers.robertsspaceindustries.com/sc/sdk.
+
+Every call sends the player's passphrase (`authorization: Bearer <passphrase>`, cvar
+server.game.telemetry.passphrase; the setting `telemetry_passphrase`, which we also write into our
+user.cfg block so the game and the app agree).
+
+CIG's developer terms: telemetry stays on this PC. Nothing from the feed is synced online (app.sync
+sends only what Game.log says; app.money keeps the balance history locally).
 `TelemetryStream` sends a frame ~20 times a second: game state, the player (aUEC balance,
 CrimeStat, location, jurisdiction, armistice, tracked contract, vitals), the vehicle (name, quantum
 travel), events (spawn, death, downed, seat changes) and, with `debug.displayinfo`, performance
@@ -44,7 +52,11 @@ _PROTO_PREFIX = b"sc/game/telemetry/v1/"
 CACHE = config.CACHE_DIR / "telemetry"
 DEFAULT_PORT = 2942        # the game's default (grpc.client.server.port); LIVE 4.10 ignores the setting
 RETRY_SECONDS = 5.0
-STALE_SECONDS = 5.0       # no frame for this long: the feed counts as gone
+STALE_SECONDS = 5.0       # no new frame (sequence) for this long: the feed counts as gone
+LOCKOUT_SECONDS = 1.5     # RESOURCE_EXHAUSTED: the game refuses everyone for up to a second
+PASSPHRASE_MAX = 128
+PASSPHRASE_KEY = "server.game.telemetry.passphrase"
+PORT_KEY = "grpc.client.server.port"
 
 # Log event kinds the feed replaces while it's connected (live only: history stays the log's).
 FEED_KINDS = frozenset({"spawned", "death", "incapacitated", "location", "jurisdiction",
@@ -59,6 +71,21 @@ CFG_SETTINGS = {
     "server.game.telemetry.enabled": "1",              # …with the telemetry service on it
     "server.game.telemetry.debug.displayinfo": "1",    # FPS, ping, server FPS… for the monitor
 }
+
+
+def valid_passphrase(text: str) -> bool:
+    """What the game accepts: 1-128 printable ASCII characters, no space (or dash) at either end."""
+    return (0 < len(text) <= PASSPHRASE_MAX and all(32 <= ord(c) < 127 for c in text)
+            and text == text.strip(" -"))
+
+
+def generate_passphrase() -> str:
+    """A random passphrase: 32 letters and digits (no characters a user.cfg could trip over)."""
+    import secrets
+    import string
+
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(32))
 
 
 def _bundled_schema() -> Path:
@@ -234,6 +261,7 @@ class Snapshot:
     qt_eta: float | None = None          # seconds
     qt_distance: float | None = None     # metres
     contract: dict | None = None         # tracked: id, title, giver, objective, done, total, ends_at
+    contract_revision: int | None = None # None: no tracked contract
     vitals: dict = field(default_factory=dict)          # health, oxygen, hunger, thirst: 0..1
     perf: dict | None = None             # fps, frame_ms, gpu_ms, vram_mb, vram_budget_mb, ping_ms…
     events: list[str] = field(default_factory=list)     # spawn, dead, downed, respawn, enter/leave_seat
@@ -266,7 +294,10 @@ class Snapshot:
                 "gpu_ms": debug.get("gpu_ms"),
                 "vram_mb": vram.get("used_mb"), "vram_budget_mb": vram.get("budget_mb"),
                 "ping_ms": net.get("ping_ms"), "packet_loss": net.get("packet_loss_percent"),
+                "net_in_bps": net.get("bits_per_second_in"), "net_out_bps": net.get("bits_per_second_out"),
                 "server_fps": server.get("fps"), "server_hitches": server.get("hitch_count"),
+                "server_min_ms": server.get("min_frame_time_ms"),
+                "server_max_ms": server.get("max_frame_time_ms"),
                 "shard": debug.get("shard_name") or debug.get("shard_id") or "",
             }
         actor = d.get("actor") or {}
@@ -282,7 +313,10 @@ class Snapshot:
             snap.location = [n.get("display_name") or n.get("id") or "" for n in loc.get("hierarchy") or []]
             snap.jurisdiction = ((loc.get("jurisdiction") or {}).get("display_name") or "") if loc else ""
             snap.armistice = bool(loc.get("armistice_zone")) if loc else None
-            details = (state.get("tracked_contract") or {}).get("details")
+            tracked = state.get("tracked_contract")
+            if isinstance(tracked, dict):
+                snap.contract_revision = int(tracked.get("revision") or 0)
+            details = (tracked or {}).get("details")
             if isinstance(details, dict):
                 ends = details.get("ends_at_unix_ms")
                 snap.contract = {
@@ -366,10 +400,45 @@ def _without_block(text: str) -> str:
     return re.sub(rf"\n?{re.escape(CFG_BEGIN)}.*?{re.escape(CFG_END)}\n?", "\n", text, flags=re.S)
 
 
-def enable_in_user_cfg(channel_root: Path, on: bool = True) -> None:
+def _cfg_value(text: str, key: str) -> str | None:
+    """The last `key = value` in user.cfg text (the game applies them in order)."""
+    found = re.findall(rf"^\s*{re.escape(key)}\s*=?[ \t]*(.*?)\s*$", text, re.M | re.I)
+    return found[-1] if found else None
+
+
+def _read_cfg(channel_root: Path) -> str:
+    try:
+        return (channel_root / "user.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def own_passphrase(channel_roots) -> str:
+    """A passphrase the player set in a user.cfg themselves (outside our block), or ""."""
+    for root in channel_roots:
+        value = _cfg_value(_without_block(_read_cfg(root)), PASSPHRASE_KEY)
+        if value and valid_passphrase(value):
+            return value
+    return ""
+
+
+def cfg_port(channel_root: Path | None) -> int | None:
+    """grpc.client.server.port from the channel's user.cfg, if set (1024-65535)."""
+    if channel_root is None:
+        return None
+    value = _cfg_value(_read_cfg(channel_root), PORT_KEY)
+    try:
+        port = int(value) if value else 0
+    except ValueError:
+        return None
+    return port if 1024 <= port <= 65535 else None
+
+
+def enable_in_user_cfg(channel_root: Path, on: bool = True, passphrase: str = "") -> None:
     """Adds (or removes) our marked block in the channel's user.cfg, keeping every other line.
-    Settings already set outside our block are left alone and not repeated. The game reads
-    user.cfg when it starts, so it takes effect on the next launch."""
+    Settings already set outside our block are left alone and not repeated (a passphrase the
+    player wrote there wins). The game reads user.cfg when it starts, so it takes effect on the
+    next launch."""
     path = channel_root / "user.cfg"
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -378,7 +447,10 @@ def enable_in_user_cfg(channel_root: Path, on: bool = True) -> None:
     text = _without_block(text).strip("\n")
     if on:
         own = {m.group(1).lower() for m in re.finditer(r"^\s*([\w.]+)\s*=", text, re.M)}
-        lines = [f"{k} = {v}" for k, v in CFG_SETTINGS.items() if k.lower() not in own]
+        wanted = dict(CFG_SETTINGS)
+        if passphrase and valid_passphrase(passphrase):
+            wanted[PASSPHRASE_KEY] = passphrase
+        lines = [f"{k} = {v}" for k, v in wanted.items() if k.lower() not in own]
         if lines:
             text = "\n".join(filter(None, [text, CFG_BEGIN, *lines, CFG_END]))
     path.write_text(text + "\n" if text else "", encoding="utf-8")
@@ -439,23 +511,39 @@ def listening_ports(proc: psutil.Process) -> list[int]:
     return sorted({c.laddr.port for c in conns if c.status == psutil.CONN_LISTEN and c.laddr})
 
 
+def session_of(exe: Path | None) -> str:
+    """The Game.log session id of the running game (the log next to Bin64), or ""."""
+    if exe is None:
+        return ""
+    from app import gamelog
+
+    path = exe.parent.parent / gamelog.LOG_NAME
+    return gamelog._read_head(path)[0] if path.is_file() else ""
+
+
 class TelemetryReader(QObject):
     """Follows the running game's telemetry feed. States: "off", "waiting" (no game running),
-    "connecting", "unavailable" (the game runs but serves no feed: not switched on in user.cfg,
-    or before 5.0), "connected". Signals are queued onto the GUI thread."""
+    "no_passphrase" (none set: the app asks), "connecting", "rejected" (the game refused the
+    passphrase: wrong, or regenerated in game; retried only once it changes), "unavailable" (the
+    game runs but serves no feed: not switched on, or before 5.0), "connected". Signals are queued
+    onto the GUI thread. `passphrase_fn` gives the passphrase to send (read on each connect)."""
 
     state_changed = Signal(str)
     snapshot = Signal(object)            # Snapshot, every frame
     event = Signal(object)               # app.gamelog.Event, on changes
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, passphrase_fn=None):
         super().__init__(parent)
+        self._passphrase_fn = passphrase_fn or (lambda: "")
+        self._rejected: str | None = None    # the passphrase the game refused
         self._state = "off"
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._call = None
         self.last: Snapshot | None = None
-        self.last_frame_at = 0.0
+        self.last_frame_at = 0.0             # when the frame sequence last moved on
+        self._contract: tuple[int, dict] | None = None   # (revision, details): sent once per revision
         self.port: int | None = None
         self.session = ""
         self.channel = ""
@@ -466,8 +554,14 @@ class TelemetryReader(QObject):
 
     @property
     def live(self) -> bool:
-        """Frames are arriving now."""
+        """New frames are arriving now (a repeated sequence is a resent frame: a frozen stream
+        isn't live)."""
         return self._state == "connected" and time.monotonic() - self.last_frame_at < STALE_SECONDS
+
+    def retry(self) -> None:
+        """The passphrase changed: try again now."""
+        self._rejected = None
+        self._wake.set()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -476,8 +570,13 @@ class TelemetryReader(QObject):
         self._thread = threading.Thread(target=self._run, name="telemetry", daemon=True)
         self._thread.start()
 
+    def _sleep(self, seconds: float) -> None:
+        self._wake.wait(seconds)
+        self._wake.clear()
+
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         call = self._call
         if call is not None:
             call.cancel()
@@ -495,32 +594,52 @@ class TelemetryReader(QObject):
         while not self._stop.is_set():
             proc = game_process()
             if proc is None:
-                self.last, schema = None, None
+                self.last, schema, self._contract, self.session = None, None, None, ""
                 self._set_state("waiting")
-                self._stop.wait(RETRY_SECONDS)
+                self._sleep(RETRY_SECONDS)
                 continue
+            passphrase = self._passphrase_fn() or ""
+            if not passphrase:
+                self._set_state("no_passphrase")
+                self._sleep(RETRY_SECONDS)
+                continue
+            if passphrase == self._rejected:
+                self._set_state("rejected")      # don't hammer the game with a wrong one
+                self._sleep(RETRY_SECONDS)
+                continue
+            exe = exe_of(proc)
             if schema is None:
-                exe = exe_of(proc)
                 schema = load_schema(exe)
                 # …/<channel>/Bin64/StarCitizen.exe
                 self.channel = exe.parent.parent.name.upper() if exe else ""
+            self.session = session_of(exe) or self.session
             self._set_state("connecting")
-            exe = exe_of(proc)
-            ports = list(dict.fromkeys(p for p in (self.port, logged_port(exe), DEFAULT_PORT,
-                                                   *listening_ports(proc)) if p))
+            ports = list(dict.fromkeys(p for p in (
+                self.port, cfg_port(exe.parent.parent if exe else None), logged_port(exe),
+                DEFAULT_PORT, *listening_ports(proc)) if p))
+            outcome = "none"
             for port in ports:
                 if self._stop.is_set():
                     return
-                if self._stream(grpc, schema, port):
+                outcome = self._stream(grpc, schema, port, passphrase)
+                if outcome in ("frames", "rejected", "locked"):
                     self.port = port
                     break
-            else:
+            if outcome == "rejected":
+                self._rejected = passphrase
+                self._set_state("rejected")
+                continue
+            if outcome == "locked":
+                self._sleep(LOCKOUT_SECONDS)
+                continue
+            if outcome == "none":
                 self.port = None
                 self._set_state("unavailable")
-            self._stop.wait(RETRY_SECONDS)
+            self._sleep(RETRY_SECONDS)
 
-    def _stream(self, grpc, schema: Schema, port: int) -> bool:
-        """Reads frames from one port until the stream ends. False if it never gave a frame."""
+    def _stream(self, grpc, schema: Schema, port: int, passphrase: str) -> str:
+        """Reads frames from one port until the stream ends. Returns "frames" (it gave some),
+        "rejected" (wrong passphrase), "locked" (lockout after wrong ones) or "none"."""
         from google.protobuf import json_format
 
         got = False
@@ -529,22 +648,39 @@ class TelemetryReader(QObject):
                 f"{SERVICE}/TelemetryStream", request_serializer=lambda m: m.SerializeToString(),
                 response_deserializer=schema["TelemetryStreamResponse"].FromString)
             try:
-                self._call = method(schema["TelemetryStreamRequest"](), wait_for_ready=False)
+                self._call = method(schema["TelemetryStreamRequest"](), wait_for_ready=False,
+                                    metadata=(("authorization", f"Bearer {passphrase}"),))
                 for frame in self._call:
                     if self._stop.is_set():
                         break
-                    snap = Snapshot.from_dict(json_format.MessageToDict(
-                        frame, preserving_proto_field_name=True))
+                    snap = self._carry_contract(Snapshot.from_dict(json_format.MessageToDict(
+                        frame, preserving_proto_field_name=True)))
                     if not got:
                         got = True
                         self._set_state("connected")
-                    self.last_frame_at = time.monotonic()
-                    for e in diff(self.last, snap, self.session, self.channel):
+                    prev = self.last
+                    if prev is None or snap.sequence != prev.sequence:
+                        self.last_frame_at = time.monotonic()
+                    for e in diff(prev, snap, self.session, self.channel):
                         self.event.emit(e)
                     self.last = snap
                     self.snapshot.emit(snap)
-            except grpc.RpcError:
-                pass
+            except grpc.RpcError as exc:
+                code = exc.code() if hasattr(exc, "code") else None
+                if code == grpc.StatusCode.UNAUTHENTICATED:
+                    return "rejected"
+                if code == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                    return "frames" if got else "locked"
             finally:
                 self._call = None
-        return got
+        return "frames" if got else "none"
+
+    def _carry_contract(self, snap: Snapshot) -> Snapshot:
+        """The tracked contract's details come once per revision: keep the last ones."""
+        if snap.contract_revision is None:
+            self._contract = None
+        elif snap.contract is not None:
+            self._contract = (snap.contract_revision, snap.contract)
+        elif self._contract is not None and self._contract[0] == snap.contract_revision:
+            snap.contract = self._contract[1]
+        return snap

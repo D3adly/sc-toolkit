@@ -100,6 +100,26 @@ class Mission:
         return o
 
 
+def rep_split(m: "Mission", info: dict | None) -> list[tuple[str, bool, int]]:
+    """Who a completed mission paid rep to: [(faction or guild, is guild, amount)]. The log has
+    one number (the offer's "[175 Rep]", the contractor's own rep); the mission database lists
+    every recipient (5.0: the faction and its guild). The offer's number wins for the faction."""
+    out: list[tuple[str, bool, int]] = []
+    faction_seen = False
+    for r in (info or {}).get("rep_rewards") or []:
+        amount = int(r.get("amount") or 0)
+        if not r.get("guild"):
+            if not faction_seen and m.rep:
+                amount = m.rep
+            faction_seen = True
+        if r.get("who") and amount:
+            out.append((r["who"], bool(r.get("guild")), amount))
+    if not faction_seen and m.rep:
+        who = (info or {}).get("contractor") or (info or {}).get("faction") or "Unknown faction"
+        out.insert(0, (who, False, m.rep))
+    return out
+
+
 @dataclass
 class FeedItem:
     time: datetime | None
@@ -110,8 +130,10 @@ class FeedItem:
 class SessionTracker(QObject):
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, contract_fn=None):
         super().__init__(parent)
+        # Mission -> its contract in the mission database (or None), for rep per faction.
+        self.contract_fn = contract_fn or (lambda m: None)
         self.reset()
 
     def reset(self) -> None:
@@ -131,6 +153,7 @@ class SessionTracker(QObject):
         self.joined: datetime | None = None   # last server join
         self.refinery_done = 0
         self.rep_earned = 0
+        self.rep_by: dict[tuple[str, bool], int] = {}   # (faction or guild, is guild) -> rep this session
         self.completed = 0
         self.failed = 0
         self.deaths = 0
@@ -140,6 +163,8 @@ class SessionTracker(QObject):
         # From the 5.0 game data feed (app.telemetry) only:
         self.balance: int | None = None          # aUEC now
         self.balance_start: int | None = None    # aUEC when the feed first said (this session)
+        self.money_in = 0                         # what came in (sum of rises) and went out (falls)
+        self.money_out = 0
         self.crimestat: int | None = None
         self.snapshot = None                     # the latest telemetry.Snapshot (perf, vitals, QT…)
         self.feed: deque[FeedItem] = deque(maxlen=MAX_FEED)
@@ -312,6 +337,12 @@ class SessionTracker(QObject):
                     o.done = True
             self.completed += 1
             self.rep_earned += m.rep or 0
+            try:
+                split = rep_split(m, self.contract_fn(m))
+            except Exception:                # a lookup problem mustn't lose the completion
+                split = rep_split(m, None)
+            for who, guild, amount in split:
+                self.rep_by[(who, guild)] = self.rep_by.get((who, guild), 0) + amount
             self._say(e, "good", f"Complete: {m.title or m.contract}")
         elif outcome in ("Fail", "Failed"):
             self.failed += 1
@@ -384,6 +415,10 @@ class SessionTracker(QObject):
         """Every feed frame (~20 a second): kept, not signalled; views read it on their own clock."""
         self.snapshot = snap
 
+    def rep_rows(self) -> list[tuple[str, bool, int]]:
+        """Rep this session per faction and guild, most first."""
+        return sorted(((w, g, n) for (w, g), n in self.rep_by.items()), key=lambda r: -r[2])
+
     @property
     def balance_change(self) -> int | None:
         if self.balance is None or self.balance_start is None:
@@ -396,6 +431,10 @@ class SessionTracker(QObject):
             self.balance_start = self.balance
         delta = d.get("delta")
         if delta:
+            if delta > 0:
+                self.money_in += delta
+            else:
+                self.money_out -= delta
             self._say(e, "good" if delta > 0 else "info", f"{delta:+,} aUEC")
 
     def _on_crimestat(self, e: Event, d: dict) -> None:

@@ -20,14 +20,16 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QStackedWidget,
+    QDialog,
 )
 
 from dataclasses import replace
 
 from app import (
-    __version__, backup, channel as channel_mod, config, datahub, gamelog, ipc, links, maps, osutil, settings,
-    updater,
+    __version__, backup, channel as channel_mod, config, datahub, gamelog, ipc, links, maps, money, osutil,
+    settings, updater,
 )
+from app.tracker import SessionTracker
 from app.backup import BackupInfo
 from app import hotkeys
 from app import process
@@ -250,7 +252,13 @@ class MainWindow(QMainWindow):
         self.controller = LaunchController(self)
         self.game_watcher = process.GameWatcher(self)
         self.gamelog = gamelog.LiveReader(lambda: settings.current().game_root, self)
-        self.telemetry = telemetry.TelemetryReader(self)      # 5.0 game data feed
+        # 5.0 game telemetry (Use telemetry): local only, never synced (app.money, app.sync).
+        self.telemetry = telemetry.TelemetryReader(
+            self, passphrase_fn=lambda: settings.current().telemetry_passphrase)
+        # This session, live, for My Stats: the live log (missions, rep by faction) and telemetry
+        # (performance, aUEC).
+        self._live_contracts = None
+        self.live_session = SessionTracker(self, contract_fn=self._live_contract)
         self.controller.status_changed.connect(self._set_status)
         self.controller.session_started.connect(self._on_session_started)
         self.controller.game_started.connect(self._on_game_started)
@@ -349,6 +357,10 @@ class MainWindow(QMainWindow):
         if start_overlay and settings.current().gamelog_live_enabled:
             self.gamelog.start()
         self.telemetry.state_changed.connect(self._update_feed_hint)
+        self.telemetry.event.connect(self._on_feed_event)
+        self.telemetry.snapshot.connect(self.live_session.set_snapshot)
+        self.gamelog.session_started.connect(self._on_log_session)
+        self.gamelog.add_listener(self._on_log_event)
         if start_overlay and settings.current().telemetry_enabled:
             self._write_feed_cfg(True)       # again: a game verify can replace user.cfg
             self.telemetry.start()
@@ -643,18 +655,45 @@ class MainWindow(QMainWindow):
         else:
             self.gamelog.stop()
 
-    def _write_feed_cfg(self, on: bool) -> str:
-        """Switches the game's own feed on/off in each channel's user.cfg; returns an error, or ""."""
+    def _channel_roots(self) -> list:
         root = settings.current().game_root
+        return [channel_mod.resolve_channel_paths(root, ch).channel_root
+                for ch in channel_mod.detect_channels(root)]
+
+    def _write_feed_cfg(self, on: bool) -> str:
+        """Switches the game's own feed on/off in each channel's user.cfg (with the passphrase);
+        returns an error, or ""."""
         errors = []
-        for ch in channel_mod.detect_channels(root):
+        for channel_root in self._channel_roots():
             try:
-                telemetry.enable_in_user_cfg(channel_mod.resolve_channel_paths(root, ch).channel_root, on)
+                telemetry.enable_in_user_cfg(channel_root, on, settings.current().telemetry_passphrase)
             except OSError as exc:
-                errors.append(f"{ch}: {exc.strerror or exc}")
+                errors.append(f"{channel_root.name}: {exc.strerror or exc}")
         return "; ".join(errors)
 
+    def _ensure_passphrase(self, ask: bool = False, rejected: bool = False) -> bool:
+        """A passphrase to send: the one we have, else one the player set in a user.cfg, else the
+        popup (`ask`: the popup anyway). False if the player cancelled it."""
+        cur = settings.current()
+        if cur.telemetry_passphrase and not ask:
+            return True
+        found = "" if ask else telemetry.own_passphrase(self._channel_roots())
+        if not found:
+            from app.ui.telemetry_dialog import PassphraseDialog
+
+            dlg = PassphraseDialog(self, cur.telemetry_passphrase, rejected=rejected)
+            if dlg.exec() != QDialog.Accepted:
+                return False
+            found = dlg.passphrase()
+        settings.apply(replace(settings.current(), telemetry_passphrase=found))
+        return True
+
     def _set_feed_enabled(self, on: bool) -> None:
+        if on and not self._ensure_passphrase():
+            self.feed_switch.blockSignals(True)
+            self.feed_switch.setChecked(False)
+            self.feed_switch.blockSignals(False)
+            on = False
         if on != settings.current().telemetry_enabled:
             settings.apply(replace(settings.current(), telemetry_enabled=on))
         self._feed_error = self._write_feed_cfg(on)
@@ -662,11 +701,23 @@ class MainWindow(QMainWindow):
             ipc.send(ipc.OVERLAY, "feed-on" if on else "feed-off")
             if on:
                 self.telemetry.start()
+                self.telemetry.retry()
             else:
                 self.telemetry.stop()
         self._update_feed_hint()
 
+    def _change_passphrase(self) -> None:
+        """The hint's link: set the passphrase again (the game refused it, or the player wants to)."""
+        if not self._ensure_passphrase(ask=True, rejected=self.telemetry.state == "rejected"):
+            return
+        self._feed_error = self._write_feed_cfg(True)
+        if self._start_overlay:
+            ipc.send(ipc.OVERLAY, "feed-on")
+            self.telemetry.retry()
+        self._update_feed_hint()
+
     def _update_feed_hint(self, state: str | None = None) -> None:
+        self.feed_hint.setToolTip("")
         if getattr(self, "_feed_error", ""):
             self.feed_hint.setText("Couldn't change user.cfg")
             self.feed_hint.setToolTip(self._feed_error)
@@ -675,22 +726,65 @@ class MainWindow(QMainWindow):
             self.feed_hint.setText("Off")
             return
         state = state or self.telemetry.state
+        link = "<a href='pass' style='color:inherit'>{}</a>"
         self.feed_hint.setText({
-            "waiting": "Waiting for the game", "connecting": "Connecting",
-            "unavailable": "Restart the game to start it (5.0+)", "connected": "Connected",
+            "waiting": "Waiting for the game · " + link.format("passphrase"),
+            "connecting": "Connecting",
+            "no_passphrase": link.format("Set a passphrase"),
+            "rejected": "Passphrase refused · " + link.format("set it again"),
+            "unavailable": "Restart the game to start it (5.0+)",
+            "connected": "Connected · on this PC only",
         }.get(state, "On"))
 
     def _build_feed_switch(self) -> QWidget:
         box, self.feed_hint, self.feed_switch = self._switch_box(
-            "Game data feed",
-            "From Star Citizen 5.0 the game itself can send live data to apps on this PC: your aUEC "
-            "balance, CrimeStat, where you are, quantum travel, your tracked mission and performance "
-            "(FPS, ping, server FPS). An official option of the game: nothing is read from its memory. "
-            "Turning this on switches it on in the game's user.cfg (each game folder: LIVE, PTU…); "
-            "it starts with the next game launch.",
+            "Use telemetry",
+            "From Star Citizen 5.0 the game itself sends live data to apps on this PC that know your "
+            "passphrase: performance (FPS, ping, server FPS), your aUEC balance, CrimeStat, where you "
+            "are, quantum travel and your tracked mission. An official option of the game (in game: "
+            "Options → Comms, FOIP, VR & Head Tracking → Game Telemetry); nothing is read from its "
+            "memory and Uplink never sends game actions.\n\n"
+            "It stays on this PC: nothing from telemetry is synced online. Sync sends only what Game.log "
+            "records (missions and blueprints, once the log confirms them), with telemetry on or off.\n\n"
+            "Turning this on writes the switch and your passphrase into the game's user.cfg (each game "
+            "folder: LIVE, PTU…); it starts with the next game launch.",
             settings.current().telemetry_enabled, self._set_feed_enabled)
+        self.feed_hint.setTextFormat(Qt.RichText)
+        self.feed_hint.linkActivated.connect(lambda _l: self._change_passphrase())
         self._update_feed_hint()
         return box
+
+    # -- this session, live (My Stats) ---------------------------------------------------
+    def _live_contract(self, m):
+        if self._live_contracts is None or not (m.contract_id or m.contract):
+            return None
+        return self._live_contracts.find(m.contract_id, m.contract)
+
+    def _on_log_session(self, session_id: str) -> None:
+        self.live_session.new_session(session_id, self.gamelog.channel)
+        if self._live_contracts is None:
+            def load():
+                root = settings.current().game_root
+                ch = channel_mod.pick_default_channel(root)
+                try:
+                    self._live_contracts = datahub.read_game(
+                        "contracts", channel_mod.resolve_channel_paths(root, ch).channel_root) if ch else None
+                except Exception:
+                    self._live_contracts = None
+            threading.Thread(target=load, daemon=True).start()
+
+    def _on_log_event(self, event) -> None:
+        # What telemetry reports live comes from there while it's connected (as in the overlay).
+        if not event.backlog and event.kind in telemetry.FEED_KINDS and self.telemetry.live:
+            return
+        self.live_session.add(event)
+
+    def _on_feed_event(self, event) -> None:
+        self.live_session.add(event)
+        if event.kind == "balance":
+            # Kept on this PC only (CIG's terms for telemetry): My Stats shows it, sync never sends it.
+            money.ledger().record(event.channel or self.telemetry.channel, self.telemetry.session,
+                                  event.time, event.data.get("balance"), event.data.get("delta"))
 
     def _update_gamelog_hint(self, state: str | None = None) -> None:
         state = state or self.gamelog.state
@@ -739,6 +833,7 @@ class MainWindow(QMainWindow):
         self.overlay.stop()
         self.gamelog.stop()
         self.telemetry.stop()
+        money.ledger().flush()
         for job in list(self._history_jobs):
             job.cancel()
         if self.tray is not None:
@@ -1052,7 +1147,9 @@ class MainWindow(QMainWindow):
         box, self.sync_hint, self.sync_switch = self._switch_box(
             "Sync online",
             "Keeps sc-toolbox.com up to date: your stats and blueprints from your game logs, and My "
-            "Ships both ways. Online keeps everything, also when this PC has less.",
+            "Ships both ways. Online keeps everything, also when this PC has less.\n\n"
+            "Only what Game.log records is sent: nothing from the game's telemetry (performance, aUEC "
+            "balance), which stays on this PC.",
             settings.current().sync_enabled, self._set_sync_enabled)
         self.sync_box = box
         self.sync_hint.setTextFormat(Qt.RichText)

@@ -119,6 +119,34 @@ class Diff(unittest.TestCase):
         self.assertEqual(e.data["source"], "feed")
 
 
+class Passphrase(unittest.TestCase):
+    def test_what_the_game_accepts(self):
+        self.assertTrue(telemetry.valid_passphrase("MySecret123"))
+        self.assertTrue(telemetry.valid_passphrase("a b!"))
+        for bad in ("", " lead", "trail ", "-dash", "x" * 129, "ąčę"):
+            self.assertFalse(telemetry.valid_passphrase(bad), bad)
+
+    def test_generated_ones_are_valid_and_differ(self):
+        a, b = telemetry.generate_passphrase(), telemetry.generate_passphrase()
+        self.assertTrue(telemetry.valid_passphrase(a))
+        self.assertNotEqual(a, b)
+
+
+class Contract(unittest.TestCase):
+    def test_details_kept_until_the_revision_changes(self):
+        reader = telemetry.TelemetryReader()
+        details = {"contract_id": "c1", "title": "Deliver", "objectives_total": 3}
+        first = reader._carry_contract(snap(actor__state__tracked_contract={"revision": 4, "details": details}))
+        self.assertEqual(first.contract["title"], "Deliver")
+        later = reader._carry_contract(snap(actor__state__tracked_contract={"revision": 4}))
+        self.assertEqual(later.contract["title"], "Deliver")
+        changed = reader._carry_contract(snap(actor__state__tracked_contract={"revision": 5}))
+        self.assertIsNone(changed.contract)
+        gone = reader._carry_contract(snap())
+        self.assertIsNone(gone.contract)
+        self.assertIsNone(gone.contract_revision)
+
+
 class Schema(unittest.TestCase):
     def test_found_inside_other_bytes(self):
         from google.protobuf import descriptor_pb2
@@ -170,6 +198,25 @@ class UserCfg(unittest.TestCase):
         (self.dir / "Game.log").write_text("<t> [Notice] <GameTelemetry> Local services server is running on 127.0.0.1:2942 [x]\n")
         self.assertEqual(telemetry.logged_port(exe), 2942)
 
+    def test_passphrase_goes_into_our_block(self):
+        telemetry.enable_in_user_cfg(self.dir, passphrase="Abc123xyz")
+        self.assertIn("server.game.telemetry.passphrase = Abc123xyz", self.cfg.read_text())
+        self.assertEqual(telemetry.own_passphrase([self.dir]), "")    # ours, not the player's
+        telemetry.enable_in_user_cfg(self.dir, on=False)
+        self.assertNotIn("passphrase", self.cfg.read_text())
+
+    def test_the_players_own_passphrase_wins(self):
+        self.cfg.write_text("server.game.telemetry.passphrase = MySecret123\n")
+        self.assertEqual(telemetry.own_passphrase([self.dir]), "MySecret123")
+        telemetry.enable_in_user_cfg(self.dir, passphrase="Other")
+        self.assertEqual(self.cfg.read_text().count("server.game.telemetry.passphrase"), 1)
+
+    def test_port_from_user_cfg(self):
+        self.cfg.write_text("grpc.client.server.port = 3100\n")
+        self.assertEqual(telemetry.cfg_port(self.dir), 3100)
+        self.cfg.write_text("grpc.client.server.port = 80\n")
+        self.assertIsNone(telemetry.cfg_port(self.dir))
+
     def test_no_file_yet(self):
         telemetry.enable_in_user_cfg(self.dir)
         self.assertTrue(telemetry.user_cfg_enabled(self.dir))
@@ -198,7 +245,9 @@ class ReaderEndToEnd(unittest.TestCase):
         frames = [json_format.ParseDict(frame(), Resp()),
                   json_format.ParseDict(frame(actor__state__uec_balance="126000"), Resp())]
 
-        def stream(_req, _ctx):
+        def stream(_req, ctx):
+            if dict(ctx.invocation_metadata()).get("authorization") != "Bearer right-one":
+                ctx.abort(grpc.StatusCode.UNAUTHENTICATED, "wrong passphrase")
             yield from frames
 
         handler = grpc.method_handlers_generic_handler(telemetry.SERVICE.strip("/"), {
@@ -216,8 +265,12 @@ class ReaderEndToEnd(unittest.TestCase):
         reader.event.connect(events.append)
         reader.snapshot.connect(snaps.append)
         done = threading.Event()
-        threading.Thread(target=lambda: (reader._stream(grpc, schema, port), done.set()), daemon=True).start()
+        outcome = []
+        self.assertEqual(reader._stream(grpc, schema, port, "wrong"), "rejected")
+        threading.Thread(target=lambda: (outcome.append(reader._stream(grpc, schema, port, "right-one")),
+                                         done.set()), daemon=True).start()
         self.assertTrue(done.wait(10))
+        self.assertEqual(outcome, ["frames"])
         app.processEvents()
         self.assertEqual(len(snaps), 2)
         self.assertEqual(reader.state, "connected")

@@ -1461,6 +1461,17 @@ QInputDialog QLineEdit {{
     color: {text_muted};
     font-size: 12px;
 }}
+#WarningText {{
+    color: {warning};
+    font-size: 13px;
+}}
+#PassField {{
+    background: {bg_input};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-family: monospace;
+}}
 #StrongText {{
     color: {text_primary};
     font-size: 13px;

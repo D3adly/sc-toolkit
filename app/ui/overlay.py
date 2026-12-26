@@ -27,8 +27,10 @@ each tool's size and whether it follows the game are remembered too.
 
 from __future__ import annotations
 
+import html
 import json
 import sys
+import time
 
 import psutil
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -949,6 +951,12 @@ class OverlayWindow(QWidget):
         self._build_ui()
         self._build_band()
         self.minimized = False
+        # A brief notice in the header when any mission ends (a crewmate's too, or one the band
+        # isn't showing).
+        self._notice_text, self._notice_until = "", 0.0
+        self._notice_timer = QTimer(self, singleShot=True, timeout=self._update_status)
+        from app.ui import overlay_live
+        overlay_live.feed().mission_ended.connect(self._on_mission_ended)
         self._apply_opacity(self.state.get("opacity", 92))
         for i, tool in enumerate(TOOLS, 1):
             QShortcut(QKeySequence(str(i)), self, activated=lambda t=tool: self.select_tool(t, force=True),
@@ -1926,6 +1934,27 @@ class OverlayWindow(QWidget):
             self._update_status()
         return super().eventFilter(obj, event)
 
+    NOTICE_SECONDS = 8
+
+    def _on_mission_ended(self, m) -> None:
+        from app.theme import PALETTE
+        from app.ui import overlay_live
+
+        f = overlay_live.feed()
+        title = html.escape(overlay_live._mission_title(m, f.contract(m)))
+        if m.outcome == "Complete":
+            head, colour = "✓ MISSION COMPLETE", PALETTE["success"]
+            rep = f" · <b>+{m.rep:,} rep</b>" if m.rep else ""
+        elif m.outcome in ("Fail", "Failed"):
+            head, colour, rep = "✕ MISSION FAILED", PALETTE["danger"], ""
+        else:
+            head, colour, rep = f"MISSION {overlay_live.OUTCOMES.get(m.outcome, m.outcome).upper()}", \
+                PALETTE["text_muted"], ""
+        self._notice_text = f"<span style='color:{colour}'><b>{head}</b></span> · {title}{rep}"
+        self._notice_until = time.monotonic() + self.NOTICE_SECONDS
+        self._notice_timer.start(self.NOTICE_SECONDS * 1000 + 50)
+        self._update_status()
+
     def _update_status(self) -> None:
         key = hotkey_label("toggle-clickthrough")
         if self.click_through:
@@ -1948,6 +1977,9 @@ class OverlayWindow(QWidget):
                 self._summary_timer.start()
             else:
                 self._summary_timer.stop()
+        if getattr(self, "_notice_until", 0) > time.monotonic():
+            (self.band_hint if self.horizontal and hasattr(self, "band_hint") else self.status).setText(
+                self._notice_text)
 
     def _show_menu(self, on: bool) -> None:
         if not hasattr(self, "menu"):

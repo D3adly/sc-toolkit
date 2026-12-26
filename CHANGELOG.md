@@ -4,13 +4,32 @@ What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The new
 
 ## Unreleased
 
-- **Game data feed (5.0).** Star Citizen 5.0 can send live data from the game itself to apps on
-  your PC: an official option of the game, nothing is read from its memory. The new GAME DATA FEED
-  switch under IN GAME turns it on in the game's user.cfg (it starts with the next game launch)
-  and shows whether it's connected. While it is, the overlay's Session follows where you are,
-  your ship, quantum travel, deaths and jurisdiction from the game directly instead of Game.log,
-  and its recent moments show your aUEC balance going up and down and CrimeStat changes. The
-  live log still brings contracts, payouts and blueprints.
+- **Use telemetry (5.0).** Star Citizen 5.0 can send live data from the game itself to apps on
+  your PC: an official option of the game, nothing is read from its memory, and Uplink never sends
+  game actions. The USE TELEMETRY switch under IN GAME turns it on in the game's user.cfg (it
+  starts with the next game launch). The game asks every app for your telemetry passphrase:
+  Uplink uses the one you set in user.cfg, or asks for one the first time (paste the in-game
+  passphrase from Options → Comms, FOIP, VR & Head Tracking, or keep a random one, which Uplink
+  writes into user.cfg). If the game refuses it, the switch says so and lets you set it again.
+  While it's connected, the overlay's Session follows where you are, your ship, quantum travel,
+  deaths and jurisdiction from the game directly, and shows your aUEC balance and CrimeStat.
+- **Telemetry stays on your PC.** Nothing from the game's telemetry is synced to sc-toolbox.com
+  (CIG's rules for apps that use it). Sync online sends only what Game.log records, with
+  telemetry on or off: a mission or blueprint goes online once the log confirms it. The switch,
+  the passphrase popup and sc-toolbox.com/safety explain what is used and where it goes.
+- **This session in My Stats.** A new This session tab, live while you play: game performance
+  (FPS, frame, GPU and thread times, video memory), the server and your connection (server FPS
+  and frame times, hitches, ping, packet loss, data in and out, shard), your aUEC (balance, change
+  this session, what came in and went out), rep per faction and guild, and where you are.
+  Performance and aUEC need Use telemetry; missions and rep need the live log.
+- **aUEC per session.** With telemetry on, Uplink keeps your aUEC per play session on this PC, and
+  My Stats shows it for a session or a period (change, in, out, by session). It's never synced.
+- **Rep per faction.** My Stats has a Reputation card (rep by faction and, from 5.0, by guild),
+  and the overlay's Session shows the rep you earned this session per faction and guild, next to
+  your aUEC. The faction's rep is the number on the mission offer; the guild's share comes from
+  the mission database.
+- **Mission completed notice.** The overlay's header briefly says when any mission completes or
+  fails, also a crewmate's shared mission or one the horizontal band isn't showing.
 - **Guild ranks on missions (5.0).** 5.0 groups contractors into guilds (United Resource Workers,
   Mercenary Guild, Interstellar Transport Guild, Academy of Science), and their career-board
   missions need a rank in the guild as well as with the contractor. The Missions tool shows both

@@ -9,6 +9,10 @@ idempotent: the live session can be re-sent every few minutes.
                "counters": {metric: {key: n}}, "missions": [...], "blueprints": [...]}
 
 `hash` covers everything else, so the launcher only uploads what changed.
+
+Only Game.log counts: events from the game's telemetry feed are dropped (CIG's developer terms keep
+telemetry on the player's PC), so a mission or blueprint is synced once the log confirms it, with
+Use telemetry on or off. The aUEC balance (app.money) is never sent.
 """
 
 from __future__ import annotations
@@ -44,9 +48,16 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
+def from_telemetry(event: gamelog.Event) -> bool:
+    """Made from the game's telemetry feed (app.telemetry), not read from Game.log."""
+    return (event.data or {}).get("source") == "feed" or event.kind in ("balance", "crimestat")
+
+
 def digest(events: list[gamelog.Event], sessions: list[gamelog.LogSession], contracts=None) -> list[dict]:
     by_session: dict[str, list[gamelog.Event]] = defaultdict(list)
     for e in events:
+        if from_telemetry(e):
+            continue                     # CIG's terms: telemetry stays on this PC
         by_session[e.session].append(e)
     out = []
     for s in sessions:

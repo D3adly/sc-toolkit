@@ -26,7 +26,7 @@ from pathlib import Path
 
 from app.channel import PERSISTENT_CHANNELS
 from app import gamelog
-from app.tracker import REFINERY_REMINDER_SECONDS, Mission, SessionTracker
+from app.tracker import REFINERY_REMINDER_SECONDS, Mission, SessionTracker, rep_split
 
 # Everything except the catch-all notification kind (big, and covered by
 # the specific ones).
@@ -212,10 +212,14 @@ def _scope(events: list[gamelog.Event], sessions: list[gamelog.LogSession], cont
     durations = [m.ended - m.accepted for m in completed if m.ended and m.accepted and m.ended > m.accepted]
     contractors: Counter = Counter()
     kinds: Counter = Counter()
+    rep_factions: Counter = Counter()
+    rep_guilds: Counter = Counter()
     for m in completed:
         info = contracts.find(m.contract_id, m.contract) if contracts is not None else None
         contractors[(info or {}).get("contractor") or pretty(m.generator.replace("_Generator", ""))] += 1
         kinds[m.title or pretty(m.contract)] += 1
+        for who, guild, amount in rep_split(m, info):
+            (rep_guilds if guild else rep_factions)[who] += amount
     sections.append({
         "title": "Missions",
         "tiles": [
@@ -234,6 +238,21 @@ def _scope(events: list[gamelog.Event], sessions: list[gamelog.LogSession], cont
             _list("Contractors (completed)", contractors),
         ],
     })
+
+    # Reputation per faction and per guild (5.0): the log's [n Rep] for the contractor, the
+    # mission database for who else a mission pays.
+    if rep_factions or rep_guilds:
+        sections.append({
+            "title": "Reputation",
+            "tiles": [
+                ("Faction rep", _n(sum(rep_factions.values())), "Rep with the contractors of completed missions"),
+                ("Guild rep", _n(sum(rep_guilds.values())), "Rep with the guilds (from 5.0), from the mission database"),
+                ("Factions", _n(len(rep_factions)), ""),
+                ("Guilds", _n(len(rep_guilds)), ""),
+            ],
+            "lists": [_list("Rep by faction", rep_factions), _list("Rep by guild", rep_guilds)],
+            "note": "" if contracts is not None else "Guild rep shows once the mission database is ready.",
+        })
 
     # Blueprints, grouped by the game's blueprint categories; LIVE and HOTFIX only.
     blueprints = [e for e in kind("blueprint") if e.channel.upper() in BLUEPRINT_CHANNELS]
@@ -364,11 +383,15 @@ def compute(events: list[gamelog.Event], sessions: list[gamelog.LogSession], con
         "last": sessions[-1].started if sessions else None,
         "scopes": {"all": _scope(events, sessions, contracts)},
         "last_label": "",
+        # (channel, session id) per scope: My Stats adds this PC's own records (app.money).
+        "session_keys": {"all": [(s.channel, s.id) for s in sessions]},
     }
     if sessions:
         latest = sessions[-1]
         last_events = [e for e in events if e.session == latest.id]
         result["scopes"]["last"] = _scope(last_events, [latest], contracts)
+        result["session_keys"]["last"] = [(latest.channel, latest.id)]
+        result["last_session"] = latest.id
         end = latest.ended()
         result["last_label"] = (f"{_datetime(latest.started)} – {end.astimezone():%H:%M}"
                                 if end else _datetime(latest.started))
@@ -382,5 +405,6 @@ def compute(events: list[gamelog.Event], sessions: list[gamelog.LogSession], con
             result["counts"][key] = len(picked)
             if picked:
                 result["scopes"][key] = _scope([e for e in events if e.session in ids], picked, contracts)
+                result["session_keys"][key] = [(s.channel, s.id) for s in picked]
     result["range"] = f"{_date(result['first'])} – {_date(sessions[-1].ended() if sessions else None)}"
     return result

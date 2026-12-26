@@ -2,7 +2,7 @@
 
 What changed in each SC-Toolbox release (called SC-Toolkit until 0.2.x). The newest version is at the top.
 
-## Unreleased
+## 0.10.0 (2026-12-26)
 
 - **Use telemetry (5.0).** Star Citizen 5.0 can send live data from the game itself to apps on
   your PC: an official option of the game, nothing is read from its memory, and Uplink never sends
